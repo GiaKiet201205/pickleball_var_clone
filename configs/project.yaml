@@ -54,8 +54,8 @@ train:
 # ---------- 5. Phân tích video (VAR) ----------
 analyze:
   reuse_identical_frames: true # Tái dùng model khi ảnh giống hệt từng pixel; vẫn giữ đủ timestamp/khung
-  side_court_scope: full     # Allow both halves when court geometry is visible; estimates only
-  side_primary_view_only: false # Accept additional court views; unsupported geometry remains unavailable
+  side_court_scope: near     # Side chỉ nửa sân gần; Top luôn toàn sân
+  side_primary_view_only: true # Chỉ góc toàn cảnh chính từ cuối sân; bỏ cận cảnh/camera ngang lưới
   auto_camera_view: true     # Correct camera choice only with consistent court geometry from several frames
   verify_ground_contacts: true # Never promote a 2D turn alone to a ground-contact decision
   automatic_near_court: true # Side: đọc vạch sân, chỉ xét bóng chạm đất ở nửa sân gần camera
@@ -74,6 +74,10 @@ analyze:
   ball_local_recovery: false # bật riêng để so sánh; tránh chồng nhiều bộ lọc khi debug
   ball_conf: 0.15
   ball_imgsz: 1536
+  paddle_model: models/paddle_best.pt # segmentation, class paddle_face; trajectory fallback can work without visible faces
+  paddle_imgsz: 1280
+  paddle_local_recovery: true # quét cận vùng người khi bóng tới gần nhưng hụt vợt
+  paddle_conf: 0.35
   pose_model: yolo11s-pose.pt       # đổi từ n -> s để bắt người ở xa và sau lưới chuẩn hơn
   pose_imgsz: 960
   pose_conf: 0.5                    # tăng từ 0.4 -> 0.5 để giảm bắt nhầm người/vật ở nền
@@ -108,11 +112,20 @@ analyze:
     bounce_ratio: [0.2, 1.4] # |vy sau| / |vy trước| (hệ số nảy)
     speed_drop_ratio: [0.45, 0.9]   # camera top: tốc độ sau/trước khi nảy
     speed_drop_max_angle: 25
+    hit_win: 3
+    hit_min_angle: 30        # độ - đổi hướng đột ngột
+    hit_accel_ratio: 1.6     # tốc độ sau/trước
+    hit_min_speed: 3.0       # px/frame
+    infer_unseen_hits: true  # Measured flight reversal + unique nearby player, even without a visible paddle.
+    hit_max_occlusion_s: 0.45 # Fit supported flight legs across brief ball loss; require stable owner on both sides.
+    hit_radius_scale: 0.45   # bán kính tìm cổ tay quanh bóng = scale * cạnh lớn bbox người
   court:
     strict_var: false          # true: withhold uncertified 2D line calls (review-only until 3D validation)
     max_calibration_rms_cm: 4.0 # ngưỡng kiểm tra nội bộ: fit mốc sai nhiều thì chưa ra IN/OUT
     contact_radius_m: 0.02   # bán kính vết chạm của bóng trên sân (bóng liếm vạch vẫn tính IN)
     close_band_m: 0.04       # |khoảng cách tới vạch| < ngưỡng này -> đánh dấu "sát vạch" cho trọng tài
+    foot_margin_m: 0.10      # nới vùng kitchen khi kiểm tra chân (bù mũi giày so với cổ chân)
+    rally_gap_s: 4.0
   fusion:
     prefer: top              # lấy vị trí chạm đất từ camera top (ít méo phối cảnh); side dùng để bắt thời điểm
     match_tol_s: 0.10
