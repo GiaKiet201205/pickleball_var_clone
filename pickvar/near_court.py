@@ -36,7 +36,7 @@ class NearCourtTracker:
                 self.current=dict(previous,geometry_held=True)
             if detected is not None:
                 projection=detected.projection()
-                if self.manual is not None:
+                if self.manual is not None and not cut:
                     manual_corners=self.manual.court_to_image([[0,COURT_L],[COURT_W,COURT_L],[COURT_W,0],[0,0]])
                     if np.linalg.norm(manual_corners-detected.corners,axis=1).mean()<max(2.,detected.pixel_uncertainty):
                         projection=self.manual
@@ -47,6 +47,9 @@ class NearCourtTracker:
                               'source':'automatic_white_lines' if automatic else 'confirmed_calibration',
                               'uncertainty_m':max(projection.meta.get('uncertainty_m',.02),detected.projection().meta['uncertainty_m']),
                               'fit_rms_cm':projection.meta.get('rms_cm')}
+            if cut:
+                self.manual=None
+                if self.current is None:self.last_good=None
             self.history[f]=self.current
             self.last_refresh=f
             changed=True
@@ -125,6 +128,9 @@ def apply_near_half_calls(events,players,projections,fps,cfg,automatic=False):
         if index+1<len(keys) and keys[index]<f<keys[index+1]:
             following=snapshots[keys[index+1]]
             if following and snapshot.get('corners') and following.get('corners') and keys[index+1]-keys[index]<=fps:
+                if snapshot.get('orientation')!=following.get('orientation'):
+                    item.update(line_call_status='camera_geometry_unstable',needs_review=True)
+                    calls.append(item);continue
                 a=np.asarray(snapshot['corners'],np.float32);b=np.asarray(following['corners'],np.float32)
                 drift=float(np.linalg.norm(b-a,axis=1).mean())
                 extent=max(1.,float(np.linalg.norm(np.ptp(a,axis=0))))

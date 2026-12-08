@@ -54,8 +54,8 @@ train:
 # ---------- 5. Phân tích video (VAR) ----------
 analyze:
   reuse_identical_frames: true # Tái dùng model khi ảnh giống hệt từng pixel; vẫn giữ đủ timestamp/khung
-  side_court_scope: near     # Side chỉ nửa sân gần; Top luôn toàn sân
-  side_primary_view_only: true # Chỉ góc toàn cảnh chính từ cuối sân; bỏ cận cảnh/camera ngang lưới
+  side_court_scope: full     # Allow both halves when court geometry is visible; estimates only
+  side_primary_view_only: false # Accept additional court views; unsupported geometry remains unavailable
   auto_camera_view: true     # Correct camera choice only with consistent court geometry from several frames
   verify_ground_contacts: true # Never promote a 2D turn alone to a ground-contact decision
   automatic_near_court: true # Side: đọc vạch sân, chỉ xét bóng chạm đất ở nửa sân gần camera

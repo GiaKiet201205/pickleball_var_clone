@@ -358,6 +358,8 @@ class LiveEventSummary:
         if view=="side":
             events+=restrict_events_to_scenes(fitted_side_landings(ball,events,players,fps,motion_samples),analysis_spans)
         events=consolidate_floor_contacts(estimate_floor_contacts(events,ball,fps,view,players),ball,fps)
+        from pickvar.contact_localization import refine_bounce_locations
+        events=refine_bounce_locations(events,ball,fps,view)
         if near_projections:
             events=infer_shot_context(events,players,near_projections,fps,ball)
             events=apply_play_faults(apply_near_half_calls(events,players,near_projections,fps,cfg,automatic=True),stroke_faults=False,keep_dead_landings=True)
