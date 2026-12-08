@@ -94,8 +94,8 @@ class FrameStreamingTests(unittest.TestCase):
         engine=self.engine();image=np.zeros((90,160,3),np.uint8)
         for t in (0,.033,.066,.101):engine.process(header(t),image)
         self.assertEqual(engine.models[0].call_count,4)
-        self.assertEqual(engine.models[1].call_count,2)
-        self.assertEqual(engine.models[1].track.call_count,2)
+        self.assertEqual(engine.models[1].call_count,1)
+        self.assertEqual(engine.models[1].track.call_count,3)
         self.assertEqual(len(engine.models),2)
 
     def test_seek_epoch_clears_temporal_evidence_without_scanning_skipped_range(self):

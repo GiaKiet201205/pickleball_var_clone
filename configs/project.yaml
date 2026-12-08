@@ -37,7 +37,7 @@ label:
 # ---------- 3. Chuẩn bị dataset ----------
 dataset:
   val_ratio: 0.2
-  block_frames: 300          # chia theo khối ~300 frame liên tiếp để tập val không "rò rỉ" sang train
+  # Train/val split by source video, never by neighbouring frames.
   seed: 42
 
 # ---------- 4. Train detector bóng ----------
@@ -61,19 +61,28 @@ analyze:
   automatic_near_court: true # Side: đọc vạch sân, chỉ xét bóng chạm đất ở nửa sân gần camera
   device: ""                # tự chọn GPU nếu CUDA dùng được; "cpu" để ép CPU
   cpu_threads: 4            # tránh quá nhiều luồng CPU tranh tài nguyên
-  side_ball_model: models/ball_side_primary.pt # Chỉ dùng khi đã có model Side được train riêng; giữ model Top
+  side_ball_model: models/ball_side_primary.pt
+  prefer_side_ball_model: false # chỉ bật nếu đã kiểm chứng model Side tốt hơn
   ball_model: models/ball_best.pt
-  ball_background_filter: true # loại điểm nhận nhầm trên logo/nền đứng yên của chính video
-  ball_local_recovery: true # tìm lại trong vùng chuyển động khi lượt quét toàn ảnh hụt bóng
+  allow_generic_ball_model: false # không tự động thay model bóng bằng COCO
+  ball_background_filter: false # bật lại sau khi đo tỷ lệ mất detection
+  ball_side_recovery: false # heuristic màu/chuyển động; tắt để chỉ dùng detection được model xác nhận
+  ball_tiles: true # quét 4 vùng chồng lấn khi full-frame hụt hoặc yếu
+  ball_tile_imgsz: 960
+  ball_tile_trigger_conf: 0.45
+  ball_tile_overlap: 0.20
+  ball_local_recovery: false # bật riêng để so sánh; tránh chồng nhiều bộ lọc khi debug
   ball_conf: 0.15
   ball_imgsz: 1536
   pose_model: yolo11s-pose.pt       # đổi từ n -> s để bắt người ở xa và sau lưới chuẩn hơn
   pose_imgsz: 960
   pose_conf: 0.5                    # tăng từ 0.4 -> 0.5 để giảm bắt nhầm người/vật ở nền
-  pose_stride: 2                    # đổi từ 1 -> 2 để quét nhanh gấp đôi                    # 1 = pose mọi frame; 2 = mỗi 2 frame (nhanh hơn)
+  pose_stride: 6 # chỉ chạy nhận diện người mỗi 6 frame; bóng vẫn chạy mỗi frame
+  batch_use_pose: true # giữ hỗ trợ lọc bóng bị che; false để đo tốc độ ball-only
+  stream_pose_interval_s: 0.20
   player:
-    person_model: yolo11m.pt # nhận diện người tổng quát cho video/sân chưa gặp
-    person_imgsz: 960
+    person_model: yolo11s.pt # nhẹ hơn; người không phải mục tiêu chính
+    person_imgsz: 640
     top_player_model: models/player_top_best.pt # model riêng đã train từ nhãn top được kiểm tra
     top_imgsz: 640           # khớp kích thước train của model chuyên góc trên cao
     player_conf: 0.15        # detection yếu chỉ nối với ID đã có
@@ -81,10 +90,12 @@ analyze:
     min_box_h: 12            # người ở góc trên cao có bbox thấp/rộng
     max_missed: 30           # giữ ID qua khoảng hụt dài hơn khi bám được chuyển động
     hold_missed: 2           # giữ vị trí cuối tối đa 2 lần quét khi optical flow hụt ngắn
-    topdown_tiles: true     # quét thêm 2 vùng chồng lấn để bắt người nhỏ (tốn thêm thời gian)
+    topdown_tiles: false     # quét thêm 2 vùng chồng lấn để bắt người nhỏ (tốn thêm thời gian)
     background_recovery: false # tránh dùng chuyển động/bóng đổ làm nguồn khởi tạo người
   tracker:
-    gate_px: 80              # bán kính cổng liên kết detection với dự đoán Kalman
+    gate_px: 80              # bán kính tại ảnh có cạnh dài 1280 px
+    gate_reference_px: 1280
+    prefer_motion_on_acquire: true # tránh lấy ngay điểm conf cao khi nhiều ứng viên
     max_missed: 10           # mất bóng quá N frame thì bỏ track
     static_thresh: 25        # vị trí xuất hiện >N lần = vật đứng yên (logo, giày...) -> loại
     q: 4.0                   # nhiễu quá trình (tăng nếu bóng đổi hướng gắt)

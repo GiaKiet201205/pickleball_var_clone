@@ -38,3 +38,21 @@ Dữ liệu bóng, mô hình sân, hiệu chuẩn, tracking, xác minh mặt sâ
 python -m pytest tests/test_video_bounce.py tests/test_core.py tests/test_near_court.py
 cd frontend && npm test
 ```
+
+## Chẩn đoán bóng và dữ liệu mới (video offline)
+Web phân tích toàn bộ video trước khi phát lại. Vòng xanh là detection đo được, vòng vàng nét đứt là vị trí ước tính, không dùng làm bằng chứng chạm đất. Viền xanh nhạt là hình sân nhận diện. Mặc định không fallback COCO, không tự đổi sang model Side, không dùng heuristic màu. Có thể chỉnh `configs/project.yaml`.
+
+```bash
+python scripts/24_diagnose_ball.py --video test.mp4 --max-frames 600 --output outputs/diag_test
+python scripts/24_diagnose_ball.py --video test.mp4 --tiles --compare-filters --output outputs/diag_test_tiles
+```
+Xem `raw_yolo.mp4` và `diagnostics.json`: số frame có candidate không phải accuracy, cần kiểm tra hình thực tế. So sánh full/tile, filtered và final measured. Dùng `--with-pose` để so với web, `--max-frames 0` cho cả video.
+
+Thêm 300–500 ảnh đã duyệt mỗi video mới, gồm cả frame âm tính. Ví dụ:
+```bash
+python scripts/01_extract_frames.py --cam side --video test.mp4 --max-frames 500 --no-skip-static
+python scripts/03_label_ball.py --cam side
+python scripts/04_prepare_dataset.py --name ball_all_video --val-video test
+python scripts/05_train.py --data data/dataset/ball_all_video/dataset.yaml --model models/ball_best.pt --epochs 40 --batch 4 --output-model models/ball_candidate.pt
+```
+Không ghi đè weights cũ. Giữ video validation riêng, không chọn model theo video test cuối cùng; các clip cùng trận không được nằm ở hai tập.

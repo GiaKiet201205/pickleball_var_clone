@@ -316,7 +316,7 @@ def analyze_video(video, model, output, device=None, max_frames=0, allow_generic
         fps = float(cap.get(cv2.CAP_PROP_FPS))
         if not math.isfinite(fps) or fps <= 0:
             raise ValueError("Invalid video FPS")
-        detector = None if court_only else MeasuredDetector(model, cfg["ball_imgsz"], cfg["ball_conf"], device)
+        detector = None if court_only else MeasuredDetector(model, cfg["ball_imgsz"], cfg["ball_conf"], device, allow_generic=allow_generic)
         tracker = BallTracker(**cfg["tracker"])
         interval = max(1, round(.5*fps))
         while not max_frames or f < max_frames:
@@ -368,6 +368,8 @@ def analyze_video(video, model, output, device=None, max_frames=0, allow_generic
                     if current is not None:
                         current = dict(current, scene=scene)
                     snapshots[f] = current
+                tracker.set_frame_size(frame.shape[1],frame.shape[0])
+                tracker.set_court_hint(current.get("corners") if current else None)
                 p = tracker.update(f, detector(frame), dt=max(1,f-last) if last >= 0 else 1)
                 last = f
                 if p is not None and p["state"] == "det":

@@ -118,6 +118,10 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
   const fit = Math.min(width / video.videoWidth, height / video.videoHeight);
   const offsetX = (width - video.videoWidth * fit) / 2;
   const offsetY = (height - video.videoHeight * fit) / 2;
+  if (annotation?.court_corners?.length===4) {
+    context.beginPath();annotation.court_corners.forEach(([x,y],i)=>{const px=offsetX+x*fit,py=offsetY+y*fit;i?context.lineTo(px,py):context.moveTo(px,py);});
+    context.closePath();context.strokeStyle="rgba(63,219,255,.9)";context.lineWidth=2*ratio;context.stroke();
+  }
   for (const player of peopleAnnotation?.players || []) {
     const [x1, y1, x2, y2] = player.bbox;
     const x = offsetX + x1 * fit;
@@ -155,6 +159,15 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
     context.lineWidth=(.6+.8*i/trail.length)*ratio;
     context.stroke();
   }
+  // A current measurement is distinct from an interpolated/predicted location.
+  if(annotation?.ball && ['det','interp','pred'].includes(annotation.ball_state)){
+    const [bx,by]=annotation.ball;
+    const x=offsetX+bx*fit,y=offsetY+by*fit,measured=annotation.ball_state==='det';
+    context.save();context.beginPath();context.arc(x,y,7*ratio,0,Math.PI*2);
+    context.strokeStyle=measured?'#00ffcf':'#ffbd52';context.lineWidth=2*ratio;
+    if(!measured)context.setLineDash([3*ratio,3*ratio]);
+    context.stroke();context.restore();
+  }
   const visibleCall=lineCalls == null ? ((annotation?.line_call?.ground_confirmed || annotation?.line_call?.ground_estimated) ? annotation.line_call : null) :
     visibleLineCall(lineCalls,mediaTime,{live,epoch:annotations.at(-1)?.epoch});
   canvas.dataset.callTime=visibleCall ? String(visibleCall.ground_time ?? visibleCall.t) : "";
@@ -178,7 +191,7 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
 
 }
 
-function VideoWithOverlay({ source, annotations = [], mediaRef, controls = true, lineCalls = null, onCourtPoint, touchEvents=[], onMediaTime, mediaStream=null, onVideoFrame, onVideoPlay, onVideoPause, onVideoSeek, pixelTrailRef }) {
+function VideoWithOverlay({ source, annotations = [], mediaRef, controls = true, analysisPending = false, lineCalls = null, onCourtPoint, touchEvents=[], onMediaTime, mediaStream=null, onVideoFrame, onVideoPlay, onVideoPause, onVideoSeek, pixelTrailRef }) {
   const ownVideoRef = useRef(null);
   const videoRef = mediaRef || ownVideoRef;
   const canvasRef = useRef(null);
@@ -194,6 +207,7 @@ function VideoWithOverlay({ source, annotations = [], mediaRef, controls = true,
     else if(video.srcObject)video.srcObject=null;
     return ()=>{if(mediaStream && video.srcObject===mediaStream)video.srcObject=null;};
   },[mediaStream,videoRef]);
+  useEffect(()=>{if(analysisPending)videoRef.current?.pause();},[analysisPending,videoRef]);
   annotationRef.current = annotations;
   lineCallRef.current = lineCalls;
 
@@ -254,7 +268,7 @@ function VideoWithOverlay({ source, annotations = [], mediaRef, controls = true,
 
   return (
     <>
-      <video ref={videoRef} src={mediaStream ? undefined : source || undefined} controls={controls} muted playsInline preload="metadata" onPlay={onVideoPlay} onPause={onVideoPause} onSeeking={onVideoSeek} />
+      <video ref={videoRef} src={mediaStream ? undefined : source || undefined} controls={controls && !analysisPending} muted playsInline preload="metadata" onPlay={event=>{if(analysisPending)event.currentTarget.pause();else onVideoPlay?.(event);}} onPause={onVideoPause} onSeeking={onVideoSeek} />
       <canvas className="video-overlay" ref={canvasRef} aria-label={onCourtPoint ? "Chọn điểm bóng chạm sàn" : "Nhận diện người và quỹ đạo"}
         style={onCourtPoint ? {pointerEvents:'auto',cursor:'crosshair',clipPath:'inset(0 0 40px 0)'} : undefined}
         onPointerDown={onCourtPoint ? (event) => {
@@ -481,7 +495,7 @@ function App() {
         <div>
           <div className="eyebrow"><span>•</span> COURTSIDE ANALYTICS</div>
           <h1>Nhận diện sân và bóng chạm đất</h1>
-          <p>Chọn video để phân tích. Tiến độ xử lý hiển thị theo phần trăm.</p>
+          <p>Chọn video, chờ AI phân tích đủ khung hình rồi phát lại cùng kết quả theo timestamp.</p>
         </div>
         <div className="privacy-note"><span className="privacy-icon">⌂</span><span>Video được xử lý<br /><b>trên máy chủ của bạn</b></span></div>
       </section>
@@ -501,7 +515,7 @@ function App() {
           <button type="button" className={mode === "singles" ? "selected" : ""} onClick={() => setMode("singles")} disabled={isWatching}>Đơn</button>
           <button type="button" className={mode === "doubles" ? "selected" : ""} onClick={() => setMode("doubles")} disabled={isWatching}>Đôi</button>
         </div>
-        <div className="toolbar-note">Video phát bình thường; phân tích chạy nền và cập nhật tiến độ riêng.</div>
+        <div className="toolbar-note">Video tải lên được phân tích trước khi phát lại. Vòng xanh: đo được; vòng vàng nét đứt: ước tính.</div>
       </section>
 
       {error && <div className="error-banner" role="alert">{error}</div>}
@@ -524,8 +538,9 @@ function App() {
                   source={previewUrl}
                   mediaRef={mainVideoRef}
                   pixelTrailRef={cameraStream ? pixelTrail : undefined}
-                  annotations={result?.annotations || liveAnnotations}
-                  lineCalls={videoLandingCalls}
+                  analysisPending={!!file && !cameraStream && job?.state!=='completed' && job?.state!=='failed'}
+                  annotations={cameraStream ? liveAnnotations : job?.state==='completed' ? result?.annotations || [] : []}
+                  lineCalls={cameraStream || job?.state==='completed' ? videoLandingCalls : []}
                   touchEvents={result?.events || liveEvents}
                   mediaStream={cameraStream}
                   onVideoFrame={cameraStream ? (video,metadata)=>streamClient.current?.submit(video,metadata) : undefined}
@@ -561,7 +576,7 @@ function App() {
               <div className="progress-label"><span>{job.stage || 'Đang chuẩn bị phân tích'}</span><b>{job.progress || 0}%</b></div>
               <div className="progress-track" role="progressbar" aria-label="Tiến độ phân tích video" aria-valuemin={0} aria-valuemax={100} aria-valuenow={job.progress || 0}><span style={{width:`${job.progress || 0}%`}} /></div>
             </div>}
-            {file && previewUrl && <ReplayPanel key={previewUrl} source={previewUrl} mainVideoRef={mainVideoRef} annotations={result?.annotations || liveAnnotations} lineCalls={allLandingCalls} reviewRequest={reviewRequest} Player={VideoWithOverlay} />}
+            {file && previewUrl && job?.state==='completed' && <ReplayPanel key={previewUrl} source={previewUrl} mainVideoRef={mainVideoRef} annotations={result?.annotations || liveAnnotations} lineCalls={allLandingCalls} reviewRequest={reviewRequest} Player={VideoWithOverlay} />}
             {file && <div className="video-actions"><button type="button" className="text-button" onClick={() => chooseFile(null)}>Đóng phiên · Xóa các đoạn VAR</button></div>}
             {file && (
               <div className="video-actions">
@@ -588,6 +603,7 @@ function App() {
               {effectiveCamera && <span className="camera-tag">{effectiveCamera.toUpperCase()}</span>}
             </div>
             <div className="metric-grid">
+              {job?.state==='completed' && result?.meta?.contact_observations && <div className="metric-card wide-metric"><b>{result.meta.contact_observations.final_measured_frames ?? 0} / {result.meta.n_frames_processed}</b><span>Frame có bóng đo được sau tracking</span></div>}
               <div className="metric-card wide-metric"><span className="metric-icon teal">↗</span><b>{allLandingCalls.length}</b><span>Điểm chạm sàn có kết quả</span></div>
               <div className="metric-card wide-metric"><span className="metric-icon amber">◷</span><b>{result ? formatTime(result.summary.duration_seconds) : job?.processed_seconds ? formatTime(job.processed_seconds) : "-"}</b><span>{cameraStream ? 'Đã quay' : result ? 'Thời lượng video' : 'Vị trí đang xem'}</span></div>
             </div>

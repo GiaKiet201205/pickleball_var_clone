@@ -199,8 +199,12 @@ class Kalman2D:
 class BallTracker:
     """Gọi update(frame_idx, detections) cho từng frame. detections = [(cx, cy, conf), ...]."""
 
-    def __init__(self, gate_px=80, max_missed=10, static_thresh=25, q=4.0, r=2.0, cell=8, **_):
+    def __init__(self, gate_px=80, max_missed=10, static_thresh=25, q=4.0, r=2.0, cell=8, gate_reference_px=1280, prefer_motion_on_acquire=False, **_):
         self.gate_px, self.max_missed, self.static_thresh = gate_px, max_missed, static_thresh
+        self.base_gate_px=float(gate_px);self.gate_reference_px=max(1.,float(gate_reference_px))
+        self.prefer_motion_on_acquire=prefer_motion_on_acquire
+        self._pending=[];self._pending_frame=None
+        self._court_hint=None
         self.q, self.r, self.cell = q, r, cell
         self.kf: Kalman2D | None = None
         self.missed = 0
@@ -209,6 +213,33 @@ class BallTracker:
         self.last_measurement = None
         self.motion_measurement = None
         self.duplicate_elapsed = 0.
+
+    def set_frame_size(self,width,height):
+        self.gate_px=self.base_gate_px*max(.5,min(3.,max(width,height)/self.gate_reference_px))
+
+    def set_court_hint(self,corners):
+        self._court_hint=np.asarray(corners,dtype=np.float32) if corners is not None else None
+
+    def _start_candidate(self,f,dets):
+        if not dets:return None
+        if not self.prefer_motion_on_acquire or len(dets)==1:
+            return self._start(f,max(dets,key=lambda d:d[2]))
+        # When several objects compete, look for motion in consecutive frames.
+        # Court proximity is only a soft preference: OUT balls must survive.
+        previous=self._pending if self._pending_frame is not None and 0<f-self._pending_frame<=3 else []
+        dt=max(1.,f-self._pending_frame) if previous else 1.
+        self._pending=list(dets);self._pending_frame=f
+        if not previous:return None
+        def quality(d):
+            dist=min(math.hypot(d[0]-p[0],d[1]-p[1]) for p in previous)/dt
+            if not 1.5<=dist<=self.gate_px*2:return -math.inf
+            score=d[2]+.20*min(1.,dist/15.)
+            if self._court_hint is not None and self._court_hint.shape==(4,2):
+                lo=self._court_hint.min(axis=0);hi=self._court_hint.max(axis=0);pad=(hi-lo)*.20
+                if np.all(np.asarray(d[:2])>=lo-pad) and np.all(np.asarray(d[:2])<=hi+pad):score+=.15
+            return score
+        best=max(dets,key=quality)
+        return self._start(f,best) if math.isfinite(quality(best)) else None
 
     def _is_static(self, x, y) -> bool:
         k = (int(x // self.cell), int(y // self.cell))
@@ -220,11 +251,13 @@ class BallTracker:
         # to a serve/contact position must not permanently blacklist the ball.
         cells = {(int(x // self.cell), int(y // self.cell)) for x, y, _ in dets}
         self._static = {key: value for key, value in self._static.items() if key in cells}
-        dets = [d for d in dets if not self._is_static(d[0], d[1])]
+        # Count each occupied cell once, even if overlapping tiles detect it twice.
+        for key in cells:self._static[key]=self._static.get(key,0)+1
+        dets=[d for d in dets if self._static[(int(d[0]//self.cell),int(d[1]//self.cell))]<=self.static_thresh]
         if self.kf is None:
             if not dets:
                 return None
-            return self._start(f, max(dets, key=lambda d: d[2]))
+            return self._start_candidate(f,dets)
         px, py = self.kf.predict(dt)
         speed = float(np.linalg.norm(self.kf.s[2:]))
         gate = (self.gate_px + 2 * speed) * max(1.,dt) * (1 + 0.5 * self.missed)
@@ -259,12 +292,13 @@ class BallTracker:
         if self.missed > self.max_missed:
             self.kf, self.missed = None, 0
             if dets:
-                return self._start(f, max(dets, key=lambda d: d[2]))
+                return self._start_candidate(f,dets)
             return None
         x, y = self.kf.pos
         return {"f": f, "x": float(x), "y": float(y), "conf": 0.0, "state": "pred", "seg": self.seg}
 
     def _start(self, f, d):
+        self._pending=[];self._pending_frame=None
         self.kf = Kalman2D(d[0], d[1], self.q, self.r)
         self.missed = 0
         self.seg += 1

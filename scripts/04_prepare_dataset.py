@@ -1,66 +1,68 @@
-"""Bước 4: Gom ảnh đã duyệt thành dataset YOLO (train/val), tách theo KHỐI thời gian để tránh rò rỉ.
-Ví dụ:  python scripts/04_prepare_dataset.py                 # gộp cả 2 camera -> data/dataset/ball_all
-        python scripts/04_prepare_dataset.py --cams top --name ball_top
-"""
+"""Build a YOLO dataset with source-video-disjoint train/validation splits."""
 import sys
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import argparse, random, shutil
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+import argparse, json, random, shutil
 from collections import defaultdict
-from pickvar.config import load_config, path_of, cams_of
+from pickvar.config import load_config,path_of,cams_of
 from pickvar.video_io import parse_frame_name
 
 
+def split_videos(groups,val_ratio=.2,seed=42,val_videos=None):
+    names=sorted(groups)
+    if len(names)<2:raise ValueError("Cần ít nhất 2 video nguồn khác nhau; không dùng train làm val.")
+    if not 0<val_ratio<1:raise ValueError("val-ratio phải nằm giữa 0 và 1")
+    if val_videos:
+        val=set(val_videos)
+        if val-set(names):raise ValueError(f"Video val không tồn tại: {sorted(val-set(names))}; có: {names}")
+    else:
+        random.Random(seed).shuffle(names)
+        val=set(names[:max(1,min(len(names)-1,round(len(names)*val_ratio)))])
+    train=set(names)-val
+    if not train or not val:raise ValueError("Train và val đều cần ít nhất một video riêng.")
+    return {"train":sorted(train),"val":sorted(val)}
+
+
 def main():
-    cfg = load_config()
-    dc = cfg["dataset"]
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--cams", nargs="+", default=cams_of(cfg))
-    ap.add_argument("--name", default="ball_all")
-    ap.add_argument("--val-ratio", type=float, default=dc["val_ratio"])
-    a = ap.parse_args()
-
-    out = path_of(cfg, "datasets") / a.name
-    if out.exists():
-        shutil.rmtree(out)
-    rng = random.Random(dc["seed"])
-    split = {"train": [], "val": []}
-    stats = defaultdict(lambda: [0, 0])  # cam -> [ảnh, ảnh có bóng]
+    cfg=load_config();dc=cfg["dataset"]
+    ap=argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--cams",nargs="+",default=cams_of(cfg))
+    ap.add_argument("--name",default="ball_all_video")
+    ap.add_argument("--val-ratio",type=float,default=dc["val_ratio"])
+    ap.add_argument("--val-video",action="append",help="Tên stem đã sanitize, có thể dùng nhiều lần")
+    ap.add_argument("--overwrite",action="store_true")
+    a=ap.parse_args()
+    if Path(a.name).name!=a.name or a.name in (".","..",""):raise SystemExit("Tên dataset không hợp lệ")
+    groups=defaultdict(list)
     for cam in a.cams:
-        groups = defaultdict(list)
-        for lab in sorted((path_of(cfg, "labels") / cam).glob("*.txt")):
-            img = path_of(cfg, "frames") / cam / f"{lab.stem}.jpg"
-            if not img.exists():
-                continue
-            stem, idx = parse_frame_name(img.stem)
-            groups[(stem, idx // dc["block_frames"])].append((cam, img, lab))
-        keys = sorted(groups); rng.shuffle(keys)
-        n_val = max(1, round(len(keys) * a.val_ratio)) if len(keys) >= 2 else 0
-        for i, k in enumerate(keys):
-            split["val" if i < n_val else "train"].extend(groups[k])
-        print(f"[{cam}] {sum(len(v) for v in groups.values())} ảnh đã duyệt, {len(keys)} khối -> val {n_val} khối")
-    if not split["train"]:
-        raise SystemExit("Chưa có ảnh nào được duyệt. Chạy scripts/03_label_ball.py trước.")
-    if not split["val"]:
-        print("[!] Quá ít dữ liệu để tách val -> dùng tạm train làm val (chỉ để chạy thử, KHÔNG đánh giá được).")
-        split["val"] = list(split["train"])
-    for part, items in split.items():
-        (out / "images" / part).mkdir(parents=True, exist_ok=True)
-        (out / "labels" / part).mkdir(parents=True, exist_ok=True)
-        for cam, img, lab in items:
-            shutil.copy2(img, out / "images" / part / f"{cam}__{img.name}")
-            shutil.copy2(lab, out / "labels" / part / f"{cam}__{lab.name}")
-            stats[cam][0] += 1
-            stats[cam][1] += bool(lab.read_text().strip())
-    # không ghi 'path:' -> Ultralytics lấy thư mục chứa file yaml => dataset di chuyển/zip thoải mái
-    (out / "dataset.yaml").write_text("train: images/train\nval: images/val\nnames:\n  0: ball\n", encoding="utf-8")
-    print(f"\nDataset: {out}")
-    print(f"  train {len(split['train'])} ảnh | val {len(split['val'])} ảnh")
-    for cam, (n, pos) in stats.items():
-        print(f"  {cam}: {n} ảnh, {pos} có bóng, {n - pos} âm tính")
-    print("Bước tiếp:  python scripts/05_train.py --data data/dataset/%s/dataset.yaml" % a.name)
+        for lab in sorted((path_of(cfg,"labels")/cam).glob("*.txt")):
+            img=path_of(cfg,"frames")/cam/(lab.stem+".jpg")
+            if img.is_file():
+                stem,_=parse_frame_name(img.stem)
+                groups[stem].append((cam,img,lab))
+    try:parts=split_videos(groups,a.val_ratio,dc["seed"],a.val_video)
+    except ValueError as exc:raise SystemExit(str(exc))
+    for part,names in parts.items():
+        positives=sum(bool(lab.read_text().strip()) for name in names for _,_,lab in groups[name])
+        if positives==0:raise SystemExit(f"{part} không có nhãn bóng dương tính; chọn lại video.")
+    out=path_of(cfg,"datasets")/a.name
+    if out.exists():
+        if not a.overwrite:raise SystemExit(f"{out} đã tồn tại; dùng tên khác hoặc --overwrite.")
+        shutil.rmtree(out)
+    manifest={}
+    for part,names in parts.items():
+        for folder in ("images","labels"):(out/folder/part).mkdir(parents=True,exist_ok=True)
+        manifest[part]={}
+        for name in names:
+            items=groups[name]
+            manifest[part][name]={"images":len(items),"positive":sum(bool(lab.read_text().strip()) for _,_,lab in items)}
+            for cam,img,lab in items:
+                shutil.copy2(img,out/"images"/part/f"{cam}__{img.name}")
+                shutil.copy2(lab,out/"labels"/part/f"{cam}__{lab.name}")
+        print(f"{part}: {manifest[part]}")
+    (out/"dataset.yaml").write_text("train: images/train\nval: images/val\nnames:\n  0: ball\n",encoding="utf-8")
+    (out/"split_manifest.json").write_text(json.dumps(manifest,indent=2,ensure_ascii=False),encoding="utf-8")
+    print(f"Dataset: {out}; video train/val không trùng tên nguồn.")
+    print("Nếu hai clip cắt từ cùng trận, đặt chúng vào cùng nhóm nguồn trước khi đánh giá.")
 
-
-if __name__ == "__main__":
-    main()
+if __name__=="__main__":main()

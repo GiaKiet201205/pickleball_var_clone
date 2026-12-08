@@ -75,14 +75,15 @@ class FrameStreamAnalyzer:
             torch.set_num_threads(max(1,int(acfg.get('cpu_threads',4))))
             cv2.setNumThreads(2)
             path=resolve(acfg['ball_model']);side=resolve(acfg.get('side_ball_model','models/ball_side_primary.pt'))
-            if camera=='side' and side.is_file():path=side
+            if camera=='side' and acfg.get('prefer_side_ball_model',False) and side.is_file():path=side
             from .player_identity import PlayerIdentity
             self.identity=PlayerIdentity(self.mode)
             from .model_pool import shared_models
             with shared_models():
-                self.models=(BallDetector(path,acfg['ball_imgsz'],acfg['ball_conf'],device),
+                self.models=(BallDetector(path,acfg['ball_imgsz'],acfg['ball_conf'],device,allow_generic=acfg.get('allow_generic_ball_model',False)),
                          PoseTracker(acfg['pose_model'],acfg['pose_imgsz'],acfg['pose_conf'],device,view=self.view,**acfg['player']))
-        if camera=='side':
+        if not self.models_factory:self.models[0].configure_ball_search(acfg)
+        if camera=='side' and acfg.get('ball_side_recovery',False):
             from .side_ball import SideBallRecovery
             self.models[0].side_recovery=SideBallRecovery()
         self.tracker=BallTracker(**acfg['tracker'])
@@ -95,7 +96,7 @@ class FrameStreamAnalyzer:
         self.previous_t=None;self.previous_small=None
         self.last_full_ball_t=None;self.last_people_t=None
         if self.models:
-            self.tracker.kf=None;self.tracker.last_measurement=None;self.tracker._static.clear()
+            self.tracker.kf=None;self.tracker.last_measurement=None;self.tracker._static.clear();self.tracker._pending=[];self.tracker._pending_frame=None
             pose=self.models[1];pose.tracker.tracks.clear();pose.tracker.previous_gray=None
             self.near.current=None;self.near.last_refresh=-self.near.interval
         # Keep committed match totals; future evidence cannot bridge a seek.
@@ -153,7 +154,7 @@ class FrameStreamAnalyzer:
         self.previous_small=small
         if cut and self.identity:self.identity.reset_motion()
         if cut and self.models:
-            self.tracker.kf=None;self.tracker.last_measurement=None;self.tracker._static.clear()
+            self.tracker.kf=None;self.tracker.last_measurement=None;self.tracker._static.clear();self.tracker._pending=[];self.tracker._pending_frame=None
             self.models[1].tracker.tracks.clear();self.models[1].tracker.previous_gray=None
             self.models[1]._scene_initialized=False;self.models[1].scene=None
             self.near.current=None;self.near.last_refresh=-self.near.interval
@@ -162,12 +163,12 @@ class FrameStreamAnalyzer:
             self.primary.fps=self.sample_fps;self.primary.interval=max(1,round(self.sample_fps*.5))
             accepted=self.primary.update(f,frame)
             if self.primary.changed:
-                self.tracker.kf=None;self.tracker.last_measurement=None;self.tracker._static.clear()
+                self.tracker.kf=None;self.tracker.last_measurement=None;self.tracker._static.clear();self.tracker._pending=[];self.tracker._pending_frame=None
                 self.models[1].tracker.tracks.clear();self.models[1].tracker.previous_gray=None
         # Sparse observations cannot be joined into a fictitious impact.
         sparse=gap is not None and gap>float(self.cfg['analyze'].get('stream_max_observation_gap',.45))
         if sparse and self.models:
-            self.tracker.kf=None;self.tracker.last_measurement=None;self.tracker._static.clear()
+            self.tracker.kf=None;self.tracker.last_measurement=None;self.tracker._static.clear();self.tracker._pending=[];self.tracker._pending_frame=None
         point=None;persons=[];current_labels={}
         if accepted:
             detector,pose=self.models[:2]
@@ -182,7 +183,9 @@ class FrameStreamAnalyzer:
                 pose.scene=scene_type(snapshot['corners']);pose._scene_initialized=True
                 pose._live_external_scene=True
             else:pose._live_external_scene=False
-            if self.camera=='side':
+            self.tracker.set_frame_size(frame.shape[1],frame.shape[0])
+            self.tracker.set_court_hint(snapshot.get('corners') if snapshot else None)
+            if self.camera=='side' and self.cfg['analyze'].get('ball_side_recovery',False):
                 detector.side_recovery.corners=snapshot['corners'] if snapshot else (pose.scene.corners if pose.scene is not None else None)
                 detector.side_recovery.people=next(reversed(self.people.values()),[])
                 if cut or sparse or self.primary and self.primary.changed:detector.side_recovery.previous=None
@@ -208,7 +211,7 @@ class FrameStreamAnalyzer:
             if hasattr(pose,'tracker'):
                 pose.tracker.max_missed=max(2,round(self.cfg['analyze']['player'].get('max_missed',30)*self.sample_fps/source_fps))
                 pose.tracker.prefer_observed_slots=True
-            fresh_people=force_models or self.last_people_t is None or t-self.last_people_t>=.065
+            fresh_people=force_models or self.last_people_t is None or t-self.last_people_t>=float(self.cfg['analyze'].get('stream_pose_interval_s',.20))
             if fresh_people:
                 persons=pose.stream_frame(frame,ball_detections=dets) if callable(getattr(type(pose),'stream_frame',None)) else pose(frame,ball_detections=dets)
                 self.last_people_t=t
@@ -244,7 +247,8 @@ class FrameStreamAnalyzer:
                             bbox=p['bbox']) for p in persons if p['id'] in current_labels]
         annotation=dict(frame=round(t*source_fps),time=t,fps=source_fps,sample_fps=self.sample_fps,width=frame.shape[1],height=frame.shape[0],
                         transport='frames',frame_index_is_estimated=True,view=self.view if self.camera else None,players=public_people,
-                        ball=[point['x'],point['y']] if point and point.get('state')=='det' else None,
+                        ball=[point['x'],point['y']] if point and point.get('state') in ('det','pred') else None,
+                        court_corners=(self.projections.get(f) or {}).get('corners'),
                         ball_state=point.get('state') if point else None,ball_seg=point.get('seg') if point else None,
                         primary_view=self.primary.status() if self.primary else None)
         public_summary=[dict(id=label,team=('A' if label=='P1' else 'B') if self.mode=='singles' else ('A' if label in ('P1','P2') else 'B'),

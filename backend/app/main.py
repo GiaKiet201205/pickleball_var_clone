@@ -434,7 +434,7 @@ def _run_analysis(
             progress = 5 + int(90 * frame / total) if total else 5
             _update_job(
                 job_id,
-                stage="Đang nhận diện bóng và người chơi",
+                stage="Đang nhận diện sân và bóng (toàn bộ video)",
                 progress=min(progress, 95),
                 processed_frames=frame,
                 total_frames=total,
@@ -520,7 +520,8 @@ def _run_analysis(
                 "view": cfg['cameras'][video_meta.get('effective_camera',camera)]['view'],
                 "ball_state": ball.get("state") if ball else None,
                 "ball_seg": ball.get("seg") if ball else None,
-                "ball": [round(ball["x"], 1), round(ball["y"], 1)] if ball and ball.get("state") == "det" else None,
+                "ball": [round(ball["x"], 1), round(ball["y"], 1)] if ball and ball.get("state") in ("det","pred") else None,
+                "court_corners":(video_meta.get("near_court") or {}).get("corners"),
                 "players": live_people,
                 "primary_view":video_meta.get("primary_view"),
             }
@@ -567,6 +568,7 @@ def _run_analysis(
             video_path,
             camera,
             cfg,
+            use_pose=cfg["analyze"].get("batch_use_pose",True),
             progress=update_progress,
             on_frame=update_live_frame,
             check_cancelled=check_cancelled,
@@ -587,7 +589,7 @@ def _run_analysis(
         for annotation in annotations:
             point = final_ball.get(annotation['frame'])
             annotation['line_call']=call_frames.get(annotation['frame'])
-            annotation['ball'] = [point['x'], point['y']] if point and point['state'] == 'det' else None
+            annotation['ball'] = [point['x'], point['y']] if point and point['state'] in ('det','interp') else None
             annotation['ball_state'] = point['state'] if point else None
             annotation['ball_seg'] = point['seg'] if point else None
             # The final replay uses stored detections, not a live label snapshot.
@@ -618,6 +620,8 @@ def _run_analysis(
                 "summary": {
                     "duration_seconds": round(duration, 2),
                     "total_bounces": len(bounces),
+                    "measured_ball_frames":sum(p.get("state")=="det" for p in result["ball"]),
+                    "interpolated_ball_frames":sum(p.get("state")=="interp" for p in result["ball"]),
                     "players": players,
                 },
                 "heatmap": heatmap,

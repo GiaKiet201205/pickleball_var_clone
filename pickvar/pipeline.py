@@ -131,9 +131,10 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     check()
     selected_ball_model=acfg["ball_model"]
     side_model=resolve(acfg.get("side_ball_model","models/ball_side_primary.pt"))
-    if view=="side" and side_model.is_file():selected_ball_model=str(side_model)
-    detector = BallDetector(resolve(ball_model or selected_ball_model), acfg["ball_imgsz"], acfg["ball_conf"], device)
-    if view=='side':
+    if view=="side" and acfg.get("prefer_side_ball_model",False) and side_model.is_file():selected_ball_model=str(side_model)
+    detector = BallDetector(resolve(ball_model or selected_ball_model), acfg["ball_imgsz"], acfg["ball_conf"], device, allow_generic=acfg.get("allow_generic_ball_model",False))
+    detector.configure_ball_search(acfg)
+    if view=='side' and acfg.get("ball_side_recovery",False):
         from .side_ball import SideBallRecovery
         detector.side_recovery=SideBallRecovery()
     print(f"[{cam}] {detector.note}")
@@ -141,6 +142,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         detector.prepare_video(video, max_frames=max_frames)
     check()
     tracker = BallTracker(**acfg["tracker"])
+    tracker.set_frame_size(info["width"],info["height"])
     pose = PoseTracker(
         acfg["pose_model"], acfg["pose_imgsz"], acfg["pose_conf"], device,
         view=view, **acfg.get("player", {}),
@@ -166,6 +168,8 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     primary=PrimaryViewGate(fps,view) if view=='side' and acfg.get('side_primary_view_only',True) else None
     analysis_spans=[];skipped_frames=0
     previous_time = -1.
+    previous_small = None
+    local_scene = 0
     frame_cache=ExactFrameCache() if acfg.get("reuse_identical_frames",True) else None
     cached_dets=[];pose_unique=None
     near = NearCourtTracker(fps,H,view,full_court=(view!='side' or acfg.get('side_court_scope','near')=='full')) if acfg.get('automatic_near_court',True) else None
@@ -181,7 +185,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
             accepted=primary.update(f,frame) if primary is not None else True
             info['primary_view']=primary.status() if primary is not None else None
             if primary is not None and primary.changed:
-                tracker.kf=None;tracker.last_measurement=None;tracker.missed=0;tracker._static.clear()
+                tracker.kf=None;tracker.last_measurement=None;tracker.missed=0;tracker._static.clear();tracker._pending=[];tracker._pending_frame=None
                 detector.background=None;detector._static_regions=[]
                 if hasattr(detector,'side_recovery'):detector.side_recovery.previous=None
                 if identity:identity.reset_motion()
@@ -202,7 +206,25 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 if on_frame:on_frame(f,None,[],fps,info,H,frame)
                 if progress and f%10==0:progress(f-start_frame,n-start_frame)
                 f+=1;continue
-            scene_id=primary.scene_id if primary is not None else 0
+            # Batch broadcasts can cut between cameras even without a view gate.
+            # Reset flight and court association, never interpolate across cuts.
+            if primary is None:
+                small=cv2.resize(cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY),(64,36)).astype("float32")
+                if previous_small is not None and abs(small-previous_small).mean()>25:
+                    local_scene+=1
+                    tracker.kf=None;tracker.last_measurement=None;tracker.missed=0
+                    tracker._static.clear();tracker._pending=[];tracker._pending_frame=None
+                    if near is not None:near.current=None;near.last_refresh=-near.interval
+                    if frame_cache is not None:frame_cache.previous=None
+                    detector.background=None;detector._static_regions=[]
+                    if acfg.get("ball_side_recovery",False) and hasattr(detector,"side_recovery"):detector.side_recovery.previous=None
+                    if identity:identity.reset_motion()
+                    if pose:
+                        pose.tracker.tracks.clear();pose.tracker.previous_gray=None
+                        pose.scene=None;pose._scene_initialized=False;pose._live_external_scene=False
+                    last_persons=[];pose_unique=None
+                previous_small=small
+            scene_id=primary.scene_id if primary is not None else local_scene
             if analysis_spans and analysis_spans[-1]['scene_id']==scene_id and analysis_spans[-1]['end']==f-1:
                 analysis_spans[-1]['end']=f
             else:analysis_spans.append(dict(start=f,end=f,scene_id=scene_id))
@@ -226,7 +248,9 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                     pose._scene_initialized=True;pose._live_external_scene=True
                 else:pose._live_external_scene=False
             duplicate=frame_cache.update(frame) if frame_cache is not None else False
-            if view=='side':
+            tracker.set_frame_size(frame.shape[1],frame.shape[0])
+            tracker.set_court_hint(near.current.get("corners") if near is not None and near.current else None)
+            if view=='side' and acfg.get("ball_side_recovery",False):
                 detector.side_recovery.corners=pose.scene.corners if pose and pose.scene is not None else (near.current['corners'] if near and near.current else None)
                 detector.side_recovery.people=last_persons
             tick = time.perf_counter()
@@ -234,11 +258,24 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 dets=list(cached_dets);observations['identical_frames_reused']+=1
             else:
                 dets = detector(frame)
+                stats=getattr(detector,"last_detection_stats",{})
+                if isinstance(stats,dict):
+                    for k in ("full_candidates","tile_candidates","raw_candidates","filtered_candidates"):
+                        observations[k+"_frames"]+=int(stats.get(k,0)>0)
+                        observations[k]+=int(stats.get(k,0))
+                    observations["tiled_frames"]+=int(stats.get("tiled",False))
+                    observations["static_removed_candidates"]+=int(stats.get("removed_static",0))
+                observations["inference_frames"]+=1
                 if acfg.get('ball_local_recovery', True):
-                    dets.extend(detector.recover(frame, tracker, dets))
+                    extra=detector.recover(frame, tracker, dets)
+                    observations["local_recovery_frames"]+=int(bool(extra));dets.extend(extra)
                 cached_dets=list(dets)
             timing['ball'] += time.perf_counter()-tick
+            observations["candidate_frames"]+=int(bool(dets))
             o = tracker.update(f, dets)
+            if o and o.get("state")=="pred":observations["predicted_frames"]+=1
+            if dets and (not o or o.get("state")!="det"):observations["tracker_unassociated_frames"]+=1
+            if near is not None and near.current:observations["court_detected_frames"]+=1
             if o and o.get('state') == 'det':
                 observations['ball_measured_frames'] += 1
                 if acfg.get('verify_ground_contacts',True):
@@ -281,6 +318,9 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     check()
 
     ball = finalize_track(raw, acfg["tracker"]["max_interp"], acfg["tracker"]["min_seg_len"])
+    observations["final_measured_frames"]=sum(p["state"]=="det" for p in ball)
+    observations["final_interpolated_frames"]=sum(p["state"]=="interp" for p in ball)
+    observations["decoded_frames"]=f-start_frame
     events = restrict_events_to_scenes(compute_events(ball, players, H, fps, view, cfg),analysis_spans)
     if acfg.get('verify_ground_contacts',True):
         events=verify_ground_contacts(video,events,ball,players,fps,view,ground_observations)

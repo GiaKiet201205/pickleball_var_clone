@@ -81,11 +81,10 @@ class PipelineCancellationTests(unittest.TestCase):
         cfg=load_config();cfg['analyze'].update(reuse_calibration=False,write_preview=False)
         cap=MagicMock();cap.read.return_value=(True,np.zeros((90,160,3),np.uint8));cap.get.return_value=0.
         ball=MagicMock(return_value=[]);ball.recover.return_value=[];ball.note='fixture'
-        paddle=MagicMock(return_value=[]);paddle.recover.return_value=[];paddle.status={}
         cancelled=threading.Event()
         def check():
             if cancelled.is_set():raise AnalysisCancelled()
-        with patch('pickvar.pipeline.video_info',return_value=dict(fps=30,n_frames=100,width=160,height=90)),patch('pickvar.pipeline.cv2.VideoCapture',return_value=cap),patch('pickvar.pipeline.BallDetector',return_value=ball),patch('pickvar.pipeline.PaddleDetector',return_value=paddle):
+        with patch('pickvar.pipeline.video_info',return_value=dict(fps=30,n_frames=100,width=160,height=90)),patch('pickvar.pipeline.cv2.VideoCapture',return_value=cap),patch('pickvar.pipeline.BallDetector',return_value=ball):
             with self.assertRaises(AnalysisCancelled):
                 analyze_camera('/tmp/cancel-test.mp4','top',cfg,use_pose=False,check_cancelled=check,on_frame=lambda *args:cancelled.set())
         self.assertEqual(cap.read.call_count,1);self.assertEqual(ball.call_count,1)

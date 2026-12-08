@@ -16,16 +16,23 @@ def _use_half(device) -> bool:
 
 
 class BallDetector:
-    def __init__(self, model_path, imgsz=1280, conf=0.15, device=None):
+    def __init__(self, model_path, imgsz=1280, conf=0.15, device=None, allow_generic=False):
         from .model_pool import load_yolo
         p = Path(model_path)
-        if p.exists():
+        if p.is_file():
             self.model, self.classes = load_yolo(str(p)), None
             self.note = f"model bóng: {p.name}"
-        else:
+        elif allow_generic:
             self.model, self.classes = load_yolo("yolo11s.pt"), [COCO_SPORTS_BALL]
             self.note = f"CHƯA CÓ {p} -> dùng tạm yolo11s COCO 'sports ball' (độ chính xác thấp)"
+        else:
+            raise FileNotFoundError(f"Thiếu model bóng: {p}. Cần weights YOLO đã train; COCO fallback mặc định bị tắt.")
         self.imgsz, self.conf, self.device = imgsz, conf, device
+        self.tiles_enabled = False
+        self.tile_imgsz = 960
+        self.tile_trigger_conf = .45
+        self.tile_overlap = .20
+        self.last_detection_stats = {}
         self.half = _use_half(device)
         self._static_regions = []
         self.background = None
@@ -107,8 +114,47 @@ class BallDetector:
             out.append(((x1 + x2) / 2, (y1 + y2) / 2, float(b.conf[0])))
         return out
 
+    def configure_ball_search(self, cfg):
+        self.tiles_enabled = bool(cfg.get('ball_tiles', False))
+        self.tile_imgsz = int(cfg.get('ball_tile_imgsz', 960))
+        self.tile_trigger_conf = float(cfg.get('ball_tile_trigger_conf', .45))
+        self.tile_overlap = min(.45,max(0.,float(cfg.get('ball_tile_overlap', .20))))
+
+    def _tile_candidates(self, frame):
+        """Four overlapping crops, remapped into original image coordinates."""
+        h,w=frame.shape[:2]
+        tw=min(w,max(32,round(w*(.5+self.tile_overlap/2))))
+        th=min(h,max(32,round(h*(.5+self.tile_overlap/2))))
+        if tw==w and th==h:return []
+        candidates=[]
+        for x,y in sorted(set((x,y) for x in (0,w-tw) for y in (0,h-th))):
+            for px,py,c in self._predict(frame[y:y+th,x:x+tw],self.tile_imgsz):
+                candidates.append((float(px+x),float(py+y),float(c)))
+        return candidates
+
+    @staticmethod
+    def _deduplicate(points, radius=6.):
+        kept=[]
+        for p in sorted(points,key=lambda p:p[2],reverse=True):
+            if all((p[0]-q[0])**2+(p[1]-q[1])**2>radius**2 for q in kept):
+                kept.append(p)
+        return kept
+
+    def model_candidates(self, frame):
+        """Raw model evidence, before any background or motion heuristic."""
+        full=self._predict(frame,self.imgsz)
+        tiled=[]
+        use_tiles=getattr(self,'tiles_enabled',False) and max((p[2] for p in full),default=0.)<getattr(self,'tile_trigger_conf',.45)
+        if use_tiles:tiled=self._tile_candidates(frame)
+        merged=self._deduplicate(full+tiled) if tiled else list(full)
+        self.last_detection_stats=dict(full_candidates=len(full),tile_candidates=len(tiled),
+                                       tiled=bool(use_tiles),raw_candidates=len(merged))
+        return merged
+
     def __call__(self, frame):
-        points=self._filter_static(frame, self._predict(frame, self.imgsz))
+        raw=self.model_candidates(frame)
+        points=self._filter_static(frame,raw)
+        self.last_detection_stats.update(filtered_candidates=len(points),removed_static=len(raw)-len(points))
         recovery=getattr(self,'side_recovery',None)
         if recovery is not None:points.extend(recovery.update(frame,points))
         return points
