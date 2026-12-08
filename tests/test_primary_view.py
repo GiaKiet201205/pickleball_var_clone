@@ -79,16 +79,14 @@ class PrimaryViewTests(unittest.TestCase):
         cap=MagicMock();cap.read.side_effect=[(True,main),(True,lateral),(True,main)]
         cap.get.side_effect=[0.,1000/30,2000/30]
         detector=MagicMock(return_value=[]);detector.recover.return_value=[];detector.note='test'
-        paddle=MagicMock(return_value=[]);paddle.recover.return_value=[];paddle.status={}
         seen=[]
         def observe(f,ball,people,fps,info,*args):seen.append((f,info['primary_view']['accepted'],info['frame_time']))
         with patch('pickvar.pipeline.video_info',return_value=dict(fps=30,n_frames=3,width=960,height=540)), \
              patch('pickvar.pipeline.resolve_camera',return_value=('side',{})), \
              patch('pickvar.pipeline.cv2.VideoCapture',return_value=cap), \
-             patch('pickvar.pipeline.BallDetector',return_value=detector), \
-             patch('pickvar.pipeline.PaddleDetector',return_value=paddle):
+             patch('pickvar.pipeline.BallDetector',return_value=detector):
             result=analyze_camera('/tmp/primary_view_test.webm','side',cfg,use_pose=False,on_frame=observe)
-        self.assertEqual(detector.call_count,2);self.assertEqual(paddle.call_count,2)
+        self.assertEqual(detector.call_count,2)
         self.assertEqual([x[1] for x in seen],[True,False,True])
         self.assertAlmostEqual(seen[2][2],2/30)
         self.assertEqual(result['meta']['skipped_alternate_view_frames'],1)
@@ -108,7 +106,6 @@ class PrimaryViewTests(unittest.TestCase):
         cap=MagicMock();cap.read.side_effect=[(True,lateral),(True,main)]
         cap.get.side_effect=[0.,1000/30]
         detector=MagicMock(return_value=[]);detector.recover.return_value=[];detector.note='test'
-        paddle=MagicMock(return_value=[]);paddle.recover.return_value=[];paddle.status={}
         pose=MagicMock();pose.scene=SidePlayerScene.from_frame(lateral)
         pose.tracker=SimpleNamespace(tracks={99:{}},previous_gray=np.zeros((10,10)))
         checked=[]
@@ -124,7 +121,6 @@ class PrimaryViewTests(unittest.TestCase):
              patch('pickvar.pipeline.resolve_camera',return_value=('side',{})), \
              patch('pickvar.pipeline.cv2.VideoCapture',return_value=cap), \
              patch('pickvar.pipeline.BallDetector',return_value=detector), \
-             patch('pickvar.pipeline.PaddleDetector',return_value=paddle), \
              patch('pickvar.pipeline.PoseTracker',return_value=pose):
             result=analyze_camera('/tmp/lateral_intro.webm','side',cfg)
         self.assertEqual(checked,[True])

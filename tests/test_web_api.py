@@ -37,15 +37,15 @@ def test_player_pairing_and_heatmap():
         ("P3", "B"),
         ("P4", "B"),
     ]
-    assert [player["hit_count"] for player in players] == [1, 0, 0, 1]
-    assert [event.get("player_label") for event in events[:3]] == ["P1", "P4", None]
+    assert [player["hit_count"] for player in players] == [0, 0, 0, 0]
+    assert [event["type"] for event in events] == ["bounce"]
     assert len(heatmap) == 4
     assert sum(cell["count"] for cell in heatmap) == 8
 
     singles, singles_events, singles_heatmap = _player_summary(result, "singles")
     assert [(player["id"], player["team"]) for player in singles] == [("P1", "A"), ("P2", "B")]
-    assert [player["hit_count"] for player in singles] == [1, 0]
-    assert [event.get("player_label") for event in singles_events[:3]] == ["P1", None, None]
+    assert [player["hit_count"] for player in singles] == [0, 0]
+    assert [event["type"] for event in singles_events] == ["bounce"]
     assert sum(cell["count"] for cell in singles_heatmap) == 4
 
 

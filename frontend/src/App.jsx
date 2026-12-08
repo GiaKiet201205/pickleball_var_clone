@@ -1,11 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { touchStats } from "./touchStats.mjs";
 import { analysisClientId,nextAnalysisSequence } from "./analysisSession.mjs";
 import { PixelBallTrail } from "./pixelBallTrail.mjs";
 import { annotationAt, ballTrail, peopleAnnotationAt, stampEventArrivals, visibleLineCall, liveLandingDisplays, mergeLandingDisplays } from "./overlay.mjs";
-import { API_BASE, getHealth, reviewMatch, startAnalysis, getAnalysis, cancelAnalysis } from "./api.js";
+import { API_BASE, getHealth, startAnalysis, getAnalysis, cancelAnalysis } from "./api.js";
 import { FrameStreamClient,frameSocketUrl,upsertAnnotation,mergeStreamEvents } from "./frameStream.mjs";
-import { visibleEvent, touchesThrough } from "./livePlayback.mjs";
 import ReplayPanel from "./ReplayPanel.jsx";
 
 const COURT_WIDTH = 6.096;
@@ -157,14 +155,6 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
     context.lineWidth=(.6+.8*i/trail.length)*ratio;
     context.stroke();
   }
-  const touch=visibleEvent(touchEvents,mediaTime);
-  if(touch?.type==='hit' && touch.image_xy && touch.player_label) {
-    const x=offsetX+touch.image_xy[0]*fit+6*ratio,y=offsetY+touch.image_xy[1]*fit-7*ratio;
-    context.font=`700 ${10*ratio}px system-ui, sans-serif`;
-    context.lineWidth=2*ratio;context.strokeStyle='rgba(0,0,0,.85)';
-    const text=`${touch.player_label} +1`;
-    context.strokeText(text,x,y);context.fillStyle='#ffdb70';context.fillText(text,x,y);
-  }
   const visibleCall=lineCalls == null ? ((annotation?.line_call?.ground_confirmed || annotation?.line_call?.ground_estimated) ? annotation.line_call : null) :
     visibleLineCall(lineCalls,mediaTime,{live,epoch:annotations.at(-1)?.epoch});
   canvas.dataset.callTime=visibleCall ? String(visibleCall.ground_time ?? visibleCall.t) : "";
@@ -280,32 +270,6 @@ function VideoWithOverlay({ source, annotations = [], mediaRef, controls = true,
   );
 }
 
-function RallyRow({rally,scored,onSeek}) {
-  const reasons={
-    double_bounce:'Bóng nảy hai lần trước khi được đánh trả.',
-    shot_out:'Lần chạm sàn đầu tiên ở ngoài sân.',
-    ball_landed_on_hitter_side:'Bóng nảy phía sân người vừa đánh.',
-    serve_placement_fault:'Bóng giao không vào ô hợp lệ hoặc chạm vùng/vạch kitchen.',
-    volley_before_required_bounce:'Chưa để bóng nảy ở lượt giao hoặc trả giao.',
-    insufficient_rally_context:'Chưa đủ thông tin về người đánh và điểm chạm sàn.',
-    landing_needs_review:'Điểm chạm sàn cần được xem lại.',
-    rally_in_progress:'Chưa thấy đủ diễn biến kết thúc pha.',
-  };
-  const outcome=scored?.point_team ? `Đội ${scored.point_team} +1` :
-    scored?.status==='side_out' ? 'Không cộng điểm · chuyển quyền giao bóng' :
-    scored?.status==='second_server' ? 'Không cộng điểm · đến người giao thứ hai' :
-    scored?.status==='game_finished' ? 'Ván đã kết thúc · không tính thêm điểm' :
-    'Chưa đủ diễn biến để tính điểm';
-  return <div className="rally-row">
-    <b>Pha {rally.id} · {formatTime(rally.start_t)}–{formatTime(rally.end_t)}</b>
-    <span>{rally.confirmed_winner ? `Đã xác nhận đội ${rally.confirmed_winner} thắng pha` : rally.winner ? `Đội ${rally.winner} được ghi nhận thắng pha` : 'Chưa đủ dữ liệu xác định đội thắng pha'}</span>
-    <span>{reasons[rally.reason]}</span>
-    <button type="button" className="text-button" onClick={()=>onSeek(rally.start_t)}>Xem pha</button>
-    {(rally.landings || []).map(point=><button type="button" className="text-button" key={point.frame} onClick={()=>onSeek(point.t)}>Chạm sàn {formatTime(point.t)} · {point.verdict==='REVIEW' ? 'cần xem lại' : point.verdict}</button>)}
-    {scored && <span>{outcome}</span>}
-
-  </div>;
-}
 
 function App() {
   const [clientId]=useState(analysisClientId);
@@ -329,17 +293,16 @@ function App() {
   const [apiOnline, setApiOnline] = useState(null);
   const [previewUrl, setPreviewUrl] = useState("");
   const [reviewRequest,setReviewRequest]=useState(null);
-  const [reviewBusy,setReviewBusy]=useState(false);
   const mainVideoRef = useRef(null);
   const snapshot=job?.snapshot || (job?.transport==='batch' && liveAnnotations.length ? {
     camera:job.effective_camera || camera,mode,meta:job.live_meta || {fps:job.source_fps || 30,calibrated:false},
     summary:{...job.live_summary,duration_seconds:mainVideoRef.current?.duration || job.processed_seconds || 0,players:job.live_summary?.players || []},
     heatmap:[],heatmap_space:'unavailable',
   } : null);
-  const snapshotPlayers=snapshot ? touchesThrough(liveEvents,mediaTime,snapshot.summary.players) : [];
+  const snapshotPlayers=snapshot?.summary?.players || [];
   const result=job?.state==='completed' ? job.result : snapshot ? {...snapshot,video_name:file?.name || 'Camera trực tiếp',
     events:liveEvents,annotations:liveAnnotations,summary:{...snapshot.summary,players:snapshotPlayers,
-    total_hits:snapshotPlayers.reduce((n,p)=>n+p.hit_count,0),duration_seconds:Number.isFinite(mainVideoRef.current?.duration) ? mainVideoRef.current.duration : mediaTime}} : null;
+    duration_seconds:Number.isFinite(mainVideoRef.current?.duration) ? mainVideoRef.current.duration : mediaTime}} : null;
 
   useEffect(() => {
     if (!file) {
@@ -485,35 +448,15 @@ function App() {
     mainVideoRef.current?.pause();streamClient.current?.close();setError('');setSessionVersion(v=>v+1);
   }
 
-  async function applyReview(kind,payload) {
-    if(job?.transport==='frames' && kind==='match'){
-      streamClient.current?.resetMatch(mainVideoRef.current?.currentTime || 0);
-      setJob(previous=>previous?.snapshot ? {...previous,snapshot:{...previous.snapshot,match:{...previous.snapshot.match,scores:{A:0,B:0}}}} : previous);return;
-    }
-    if (!jobId || reviewBusy) return;
-    const id=jobId;setReviewBusy(true);setError('');
-    try {
-      const data=await reviewMatch(id,payload);
-      setJob(previous => previous?.id===id ? {...previous,result:{...previous.result,...data.result}} : previous);
-      if(kind==='bounce')setReviewRequest(null);
-    } catch(error) {setError(error.message);} finally {setReviewBusy(false);}
-  }
 
   function openLandingReview(time) {
     setReviewRequest({time,id:Date.now()});
   }
 
-  const timedEvents=liveEvents.filter(e=>(e.ground_time ?? e.t)<=mediaTime+.005);
-  const livePeople=touchesThrough(liveEvents,mediaTime,job?.live_summary?.players || []);
-  const { players, total: displayHits } = touchStats(mode, result?.summary?.players ?? livePeople);
-  const eventList=(result?.events || timedEvents).filter(e=>e.type==='hit' && e.player_label && (job?.transport!=='frames' || e.t<=mediaTime+.005));
-  const hitEvents = [...eventList].slice(-8).reverse();
-  const liveSummary = job?.live_summary;
   const nearCourtStatus = result?.meta?.near_court_status ?? job?.near_court_status;
   const allLandingCalls=result?.events?.filter(event=>(event.type==='bounce' && ['confirmed','estimated'].includes(event.ground_contact)) && event.verdict) ?? liveEvents.filter(e=>e.type==='bounce' && e.verdict) ?? [];
   const videoLandingCalls=job?.transport==='frames' ? mergeLandingDisplays(allLandingCalls,liveLandingDisplays(liveEvents,eventArrivals.current,mediaTime,streamClient.current?.epoch)) : allLandingCalls;
   const nearCalls=[...videoLandingCalls].filter(e=>job?.transport!=='frames' && result || (e.ground_time ?? e.t)<=mediaTime+.005).reverse();
-  const ruleFaults=(result?.events || timedEvents).filter(e=>e.type!=='hit' && (e.fault || e.rule_candidate) && (job?.transport!=='frames' || e.t<=mediaTime+.005)).slice(-8).reverse();
   const effectiveCamera=result?.camera || job?.effective_camera;
   const isProcessing=job?.transport==='batch' && ['uploading','queued','processing'].includes(job?.state);
   const isWatching=job?.state==='watching' || isProcessing;
@@ -537,7 +480,7 @@ function App() {
       <section className="intro">
         <div>
           <div className="eyebrow"><span>•</span> COURTSIDE ANALYTICS</div>
-          <h1>Phân tích trận đấu</h1>
+          <h1>Nhận diện sân và bóng chạm đất</h1>
           <p>Chọn video để phân tích. Tiến độ xử lý hiển thị theo phần trăm.</p>
         </div>
         <div className="privacy-note"><span className="privacy-icon">⌂</span><span>Video được xử lý<br /><b>trên máy chủ của bạn</b></span></div>
@@ -636,58 +579,28 @@ function App() {
             {job?.state === "failed" && <div className="analysis-error">Phân tích thất bại: {job.error}</div>}
           </article>
 
-          <article className="panel touches-panel">
-            <div className="panel-heading touches-heading">
-              <div><h2>Lịch sử lần chạm</h2><p>{result ? `${hitEvents.length} sự kiện gần nhất` : "Sự kiện xuất hiện khi video/camera đang chạy"}</p></div>
-              {(result || liveSummary) && <span className="event-total">{displayHits} <small>{isWatching ? "ĐANG XEM" : "TỔNG"}</small></span>}
-            </div>
-            {hitEvents.length ? (
-              <div className="event-list">
-                {hitEvents.map((event, index) => (
-                  <div className="event-row" key={`${event.frame}-${index}`}>
-                    <span className={`player-dot ${event.player_label === "P2" && mode === "singles" || event.player_label?.startsWith("P3") || event.player_label?.startsWith("P4") ? "blue" : ""}`} />
-                    <span className="event-player">{event.player_label || "Chưa gán người chơi"}</span>
-                    <span className="event-caption">{event.source === "trajectory_inference" ? "Suy luận từ quỹ đạo · cần kiểm tra" : event.confidence === "low" ? "Chạm bóng · cần kiểm tra" : "Chạm bóng"}</span>
-                    <time>{formatTime(event.t)}</time>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="empty-events">{result ? "Chưa phát hiện lần chạm nào trong video này." : "Chưa có sự kiện để hiển thị."}</div>
-            )}
-          </article>
         </div>
 
         <aside className="right-column">
           <article className="panel stats-panel">
             <div className="panel-heading compact-heading">
-              <div><h2>Tổng quan trận đấu</h2><p>{result?.video_name || "Thống kê video"}</p></div>
+              <div><h2>Tổng quan video</h2><p>{result?.video_name || "Thống kê video"}</p></div>
               {effectiveCamera && <span className="camera-tag">{effectiveCamera.toUpperCase()}</span>}
             </div>
             <div className="metric-grid">
-              {players.map(player => (
-                <div className="metric-card player-touch-card" key={player.id}>
-                  <span className={`touch-player-badge ${player.team === "B" ? "touch-player-blue" : ""}`}>{player.id}</span>
-                  <b>{player.hit_count}</b>
-                  <span>Lần chạm bóng · {player.id}</span>
-                </div>
-              ))}
-              <div className="metric-card wide-metric total-touch-card"><span className="metric-icon teal">↗</span><b>{displayHits}</b><span>Tổng số lần chạm bóng</span></div>
+              <div className="metric-card wide-metric"><span className="metric-icon teal">↗</span><b>{allLandingCalls.length}</b><span>Điểm chạm sàn có kết quả</span></div>
               <div className="metric-card wide-metric"><span className="metric-icon amber">◷</span><b>{result ? formatTime(result.summary.duration_seconds) : job?.processed_seconds ? formatTime(job.processed_seconds) : "-"}</b><span>{cameraStream ? 'Đã quay' : result ? 'Thời lượng video' : 'Vị trí đang xem'}</span></div>
             </div>
-            {result?.summary.unassigned_hits > 0 && (
-              <div className="unassigned-note">{result.summary.unassigned_hits} sự kiện chưa xác định được người chơi, chưa cộng vào bộ đếm.</div>
-            )}
             {(result?.meta?.camera_selection || job?.camera_selection)?.corrected && <p className="unassigned-note">Đã tự điều chỉnh góc quay theo hình sân: {(result?.meta?.camera_selection || job.camera_selection).requested.toUpperCase()} → {effectiveCamera?.toUpperCase()}.</p>}
           </article>
 
           <article className="panel near-court-panel">
             <div className="panel-heading compact-heading">
-              <div><h2>Bóng chạm sàn · IN/OUT tự động</h2><p>Tự suy luận điểm nảy và tình huống giao bóng</p></div>
+              <div><h2>Bóng chạm sàn · IN/OUT tự động</h2><p>Nhận diện điểm nảy và đối chiếu đường biên sân</p></div>
               <span className="map-badge">{(nearCourtStatus?.scope || (effectiveCamera==='top' ? 'full' : 'near'))==='full' ? 'TOÀN SÂN' : 'NỬA SÂN GẦN'}</span>
             </div>
             <p className="near-court-status">{nearCourtStatus?.message || "Kết quả xuất hiện từ các khung đang phát."}</p>
-            {effectiveCamera==='side' && nearCourtStatus?.scope!=='full' && <p className="near-court-status">Vùng xét: từ lưới đến đường cuối sân gần camera, gồm kitchen. Bóng chạm lưới vẫn qua sân hợp lệ thì còn trong cuộc; không qua rồi rơi lại sân người đánh là lỗi OUT.</p>}
+            {effectiveCamera==='side' && nearCourtStatus?.scope!=='full' && <p className="near-court-status">Vùng xét: từ lưới đến đường cuối sân gần camera, gồm kitchen.</p>}
             {nearCalls.length ? <div className="near-call-list">{nearCalls.map((event,index) => (
               <button type="button" className="near-call-event" key={`${event.frame}-${index}`} onClick={()=>openLandingReview(event.ground_time ?? event.t)}>
                 <strong className={`call-verdict call-${event.verdict.toLowerCase()}`}>{event.verdict}</strong>
@@ -698,28 +611,6 @@ function App() {
             <p className="near-court-status">IN/OUT là đánh giá tự động từ video. Bấm vào pha bóng để kiểm tra ở 0.25×. Bóng còn đang bay không được tính là chạm sân.</p>
           </article>
 
-          {(job?.analysis_fps || ruleFaults.length>0) && <article className="panel live-rules-panel">
-            <div className="panel-heading"><div><h2>Chạm bóng và lỗi</h2><p>Kết quả cập nhật theo đoạn đang xem</p></div></div>
-            {job?.analysis_fps && <p className="near-court-status">AI xử lý {job.analysis_fps} khung/giây · video {job.source_fps} khung/giây{job.coverage_limited ? ' · thiếu khung, có thể bỏ sót chạm; video vẫn phát bình thường' : ''}.</p>}
-            {ruleFaults.map((e,i)=><button className="near-call-event" type="button" key={`${e.frame}-${i}`} onClick={()=>openLandingReview(e.t)}><strong>{e.fault ? 'LỖI' : 'CẦN XEM'}</strong><span>{landingReason(e.rule_reason || e.rule_candidate)}{e.needs_review ? ' · Cần xem lại' : ''} · VAR 0.25×</span><time>{formatTime(e.t)}</time></button>)}
-          </article>}
-
-          {result && <article className="panel match-rules-panel">
-            <div className="panel-heading match-heading">
-              <div><h2>Pha bóng và điểm trận đấu</h2><p>Trận chỉ cộng điểm khi đội giao bóng thắng pha</p></div>
-              <div className="match-score" aria-label="Tỉ số"><span>{result.match?.scores?.A ?? 0}</span><i>–</i><span>{result.match?.scores?.B ?? 0}</span></div>
-            </div>
-            <div className="match-status-grid">
-              <div className="match-status-card"><span>Đang giao</span><strong>{result.match?.serving_team ? `Đội ${result.match.serving_team}${mode==='doubles' ? ` · lượt ${result.match.server_number}` : ''}` : 'Chưa xác định'}</strong></div>
-              <div className="match-status-card"><span>Điểm thắng ván</span><strong>{result.match?.target_points || 11} điểm · cách biệt 2</strong></div>
-            </div>
-            {result.match?.game_winner && <p className="match-winner">Ván đã kết thúc · đội {result.match.game_winner} thắng.</p>}
-            <div className="match-format"><span>Đội A</span><strong>{mode==='singles' ? 'P1' : 'P1 · P2'}</strong><i /><span>Đội B</span><strong>{mode==='singles' ? 'P2' : 'P3 · P4'}</strong></div>
-            <p className="match-note">Bóng nảy một lần vẫn được đánh trả. Chạm trong sân là IN, không tự động kết thúc pha hoặc cộng điểm.</p>
-            <button type="button" className="text-button match-reset" disabled={reviewBusy} onClick={()=>applyReview('match',{action:'reset'})}>Bắt đầu trận mới · 0–0</button>
-            {(result.rallies || []).length > 0 && <div className="match-rally-list">{(result.rallies || []).map(r=><RallyRow key={r.id} rally={r} scored={result.match?.rallies?.find(s=>s.id===r.id)} onSeek={openLandingReview} />)}</div>}
-            <p className="match-rule-link">Giao bóng chạm vạch kitchen là lỗi; đánh qua lại chạm biên là IN. Lượt giao đôi đầu trận bắt đầu với người giao thứ hai. <a href={result.rule_source || 'https://usapickleball.org/docs/rules/USAP-Official-Rulebook.pdf'} target="_blank" rel="noreferrer">Luật USA Pickleball 2026</a></p>
-          </article>}
 
           <article className="panel court-panel">
             <div className="panel-heading compact-heading">
@@ -745,7 +636,7 @@ function App() {
       <section className="touch-analysis-note">
         <div className="analysis-note">
           <span>ⓘ</span>
-          <p><b>Lưu ý về kết quả</b><br />Mỗi cú đánh được xác định sẽ cộng 1 cho người chơi đó và cộng 1 vào tổng. Khi không thấy vợt tiếp xúc, hệ thống có thể suy luận từ quỹ đạo bóng đổi hướng gần một người chơi; các lần này có nhãn cần kiểm tra. Độ chính xác phụ thuộc vào góc quay và chất lượng hình ảnh; vui lòng kiểm tra lại các tình huống quan trọng.</p>
+          <p><b>Lưu ý về kết quả</b><br />Hệ thống tập trung nhận diện sân và bóng chạm đất. Điểm chạm ước tính cần được kiểm tra lại; không nhận diện cú đánh hoặc tính điểm trận đấu.</p>
         </div>
       </section>
       <footer className="footer"><span>pickleball.lab</span><span>Phân tích video hỗ trợ · Kết quả AI cần được kiểm tra lại</span></footer>

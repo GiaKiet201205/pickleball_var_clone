@@ -13,9 +13,7 @@ from pickvar.events import compute_events
 
 
 def people():
-    return [{'id':owner,'paddles':[{'bbox':[x-5,45,x+5,55],
-             'polygon':[[x-5,45],[x+5,45],[x+5,55],[x-5,55]],
-             'state':'det','owner_id':owner}]} for owner,x in [(1,100),(2,0)]]
+    return [{'id':owner,'bbox':[x-5,45,x+5,55]} for owner,x in [(1,100),(2,0)]]
 
 
 class LivePerformanceTests(unittest.TestCase):
@@ -43,7 +41,7 @@ class LivePerformanceTests(unittest.TestCase):
         self.assertTrue(sizes)
         self.assertLessEqual(max(size[0] for size in sizes),window+1)
         self.assertLessEqual(max(size[1] for size in sizes),window+1)
-        self.assertGreater(sum(summary.hits.values()),50)
+        self.assertEqual(sum(summary.hits.values()),0)
 
     def test_in_out_is_previewed_within_live_suffix_before_settlement(self):
         from tests.test_automatic_calls import path
@@ -76,32 +74,23 @@ class LivePerformanceTests(unittest.TestCase):
         floor=dict(type='bounce',frame=20,frame_exact=20.,t=2/3,ground_contact='confirmed',verdict='IN',image_xy=[200,300])
         with patch('backend.app.main.compute_events',return_value=[hit,floor]):
             players,_,_=summary.update([],{},90,30,None,'side',cfg,{1:'P1'},Counter())
-        self.assertEqual(players[0]['hit_count'],1)
-        self.assertNotIn('fault',summary.event_log[0])
+        self.assertEqual(players[0]['hit_count'],0)
+        self.assertTrue(all(e['type']=='bounce' for e in summary.event_log))
         self.assertEqual(summary.line_calls[0]['verdict'],'IN')
 
-    def test_committed_hits_survive_retired_private_ids(self):
-        cfg=load_config();summary=LiveEventSummary()
-        event={'type':'hit','frame':10,'frame_exact':10.,'player_id':99,'t':.33}
-        with patch('backend.app.main.compute_events',return_value=[event]):
-            players,_,_=summary.update([],{},60,30,None,'side',cfg,{99:'P1'},Counter())
-        with patch('backend.app.main.compute_events',return_value=[]):
-            players,_,_=summary.update([],{},300,30,None,'side',cfg,{99:'P1',123:'P1'},Counter())
-        self.assertEqual(players[0]['hit_count'],1)
 
 
 class LiveIncrementalTests(unittest.TestCase):
-    def test_event_log_only_commits_settled_events_once_and_keeps_older_hits(self):
+    def test_event_log_commits_settled_floor_once(self):
         summary=LiveEventSummary();cfg=load_config()
-        event=dict(type='hit',frame=10,frame_exact=10.,t=1/3,player_id=1)
+        event=dict(type='bounce',frame=10,frame_exact=10.,t=1/3,ground_contact='confirmed',verdict='IN',image_xy=[200,300])
         with patch('backend.app.main.compute_events',return_value=[event]):
-            summary.update([],{},15,30,None,'side',cfg,{1:'P1'},Counter())
+            summary.update([],{},15,30,None,'side',cfg,{},Counter())
             self.assertEqual(summary.event_log,[])
-            summary.update([],{},60,30,None,'side',cfg,{1:'P1'},Counter())
-            summary.update([],{},90,30,None,'side',cfg,{1:'P1'},Counter())
+            summary.update([],{},60,30,None,'side',cfg,{},Counter())
+            summary.update([],{},90,30,None,'side',cfg,{},Counter())
         self.assertEqual(len(summary.event_log),1)
-        self.assertEqual(summary.event_log[0]['player_label'],'P1')
-        self.assertEqual(summary.hits['P1'],1)
+        self.assertEqual(summary.event_log[0]['type'],'bounce')
 
     def test_api_streams_event_delta_independently_of_frame_delta(self):
         import backend.app.main as api

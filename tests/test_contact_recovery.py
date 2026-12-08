@@ -8,7 +8,6 @@ import numpy as np
 import cv2
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from pickvar.detectors import BallDetector
-from pickvar.paddles import PaddleDetector
 
 class RecoveryTests(unittest.TestCase):
     def test_recovery_proposes_yellow_green_and_small_white_balls_then_requires_model(self):
@@ -80,19 +79,6 @@ class RecoveryTests(unittest.TestCase):
         moving=background.copy();moving[46:55,46:55]=[0,255,255]
         self.assertEqual(detector._filter_static(moving,[(50,50,.9)]),[(50,50,.9)])
 
-    def test_paddle_rescan_only_near_measured_ball_and_real_person(self):
-        detector=PaddleDetector.__new__(PaddleDetector);detector.model=object();detector.conf=.35
-        detector._predict=MagicMock(return_value=[{'bbox':[30,30,40,40],
-             'polygon':[[30,30],[40,30],[40,40],[30,40]],'conf':.8,'state':'det'}])
-        frame=np.zeros((400,400,3),np.uint8)
-        persons=[{'bbox':[100,100,200,200],'state':'det'}]
-        found=detector.recover(frame,persons,{'x':150,'y':150,'state':'det'},[])
-        self.assertEqual(found[0]['bbox'],[132,132,142,142])
-        self.assertEqual(found[0]['polygon'][0],[132,132])
-        detector._predict.reset_mock()
-        for ball in [{'x':350,'y':350,'state':'det'},{'x':150,'y':150,'state':'pred'}]:
-            self.assertEqual(detector.recover(frame,persons,ball,[]),[])
-        detector._predict.assert_not_called()
 
 if __name__=='__main__':unittest.main()
 

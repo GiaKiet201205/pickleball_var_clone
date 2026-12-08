@@ -19,13 +19,13 @@ def packet(h,frame):
 
 def fake_models(camera):
     ball=MagicMock(return_value=[(30.,40.,.95)]);ball.recover.return_value=[]
-    pose=MagicMock(return_value=[]);paddle=MagicMock(return_value=[]);paddle.recover.return_value=[];paddle.status={'ready':True}
-    return ball,pose,paddle
+    pose=MagicMock(return_value=[])
+    return ball,pose
 
 
 class FrameStreamingTests(unittest.TestCase):
     def engine(self):
-        cfg=load_config();cfg['analyze']['ball_local_recovery']=False;cfg['analyze']['paddle_local_recovery']=False
+        cfg=load_config();cfg['analyze']['ball_local_recovery']=False
         return FrameStreamAnalyzer(cfg,'top','doubles',api.LiveEventSummary,lambda *a:{},fake_models)
 
     def test_binary_packet_decodes_original_timestamp_and_pixels(self):
@@ -90,13 +90,13 @@ class FrameStreamingTests(unittest.TestCase):
         self.assertEqual(detect_bounces_speed_drop(points,10,win=2),[])
         self.assertEqual(detect_side_ground_impulses(points,10,win=2),[])
 
-    def test_ball_runs_each_frame_while_people_and_paddles_use_timed_updates(self):
+    def test_ball_runs_each_frame_while_people_use_timed_updates(self):
         engine=self.engine();image=np.zeros((90,160,3),np.uint8)
         for t in (0,.033,.066,.101):engine.process(header(t),image)
         self.assertEqual(engine.models[0].call_count,4)
         self.assertEqual(engine.models[1].call_count,2)
         self.assertEqual(engine.models[1].track.call_count,2)
-        self.assertEqual(engine.models[2].call_count,2)
+        self.assertEqual(len(engine.models),2)
 
     def test_seek_epoch_clears_temporal_evidence_without_scanning_skipped_range(self):
         engine=self.engine();frame=np.zeros((90,160,3),np.uint8)

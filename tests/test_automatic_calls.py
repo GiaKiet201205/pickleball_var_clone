@@ -76,8 +76,8 @@ class AutomaticCallsTests(unittest.TestCase):
         p=json.loads((Path(__file__).parent/'fixtures/side_strike_and_ground_bounce.json').read_text())
         people={int(k):v for k,v in p['players'].items()}
         events=compute_events(p['ball'],people,None,p['fps'],p['view'],load_config())
-        output=estimate_floor_contacts(events,p['ball'],p['fps'],p['view'])
-        self.assertEqual([e for e in output if e['type']=='hit'],[e for e in events if e['type']=='hit'])
+        output=estimate_floor_contacts(events,p['ball'],p['fps'],p['view'],people)
+        self.assertFalse(any(e['type']=='hit' for e in output))
         floors=[e for e in output if e.get('ground_contact')=='estimated']
         self.assertEqual(len(floors),1);self.assertLess(abs(floors[0]['frame']-79),2)
 

@@ -37,11 +37,6 @@ export async function reviewBounce(jobId,review) {
   }));
 }
 
-export async function reviewMatch(jobId,review) {
-  return readResponse(await fetch(`${API_BASE}/api/analyze/${jobId}/match`,{
-    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(review),
-  }));
-}
 
 export async function cancelAnalysis(jobId) {
   return readResponse(await fetch(`${API_BASE}/api/analyze/${jobId}`,{method:'DELETE',keepalive:true}));

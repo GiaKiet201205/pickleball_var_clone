@@ -77,6 +77,5 @@ export class FrameStreamClient {
     }catch(error){this.onStatus({state:'error',message:error.message});return false;}
     finally {this.encoding--;this.busy=this.pending.size+this.encoding>=this.maxInFlight;}
   }
-  resetMatch(time){if(this.ready)this.socket.send(JSON.stringify({type:'reset_match',time}));}
   close(){this.closed=true;this.ready=false;this.socket?.close();this.socket=null;}
 }

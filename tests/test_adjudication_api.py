@@ -20,19 +20,17 @@ class AdjudicationApiTests(unittest.TestCase):
 
     def tearDown(self):api._jobs.pop(self.id,None)
 
-    def test_confirm_floor_point_creates_call_but_does_not_change_touch_count_or_award_point(self):
-        api._jobs[self.id]['result']['summary'].update(total_hits=7,players=[{'id':'P1','hit_count':5},{'id':'P2','hit_count':2}])
+    def test_confirm_floor_point_creates_spatial_call(self):
         point=self.h.court_to_image([[3,2]])[0].tolist()
         result=api.review_bounce(self.id,api.BounceReview(frame=6,action='confirm',image_xy=point,time=.2,shot_kind='rally'))['result']
         event=result['events'][0]
         self.assertEqual(event['verdict'],'IN');self.assertEqual(event['ground_evidence'],'user_confirmed')
-        self.assertEqual(result['summary']['total_hits'],7)
-        self.assertEqual([p['hit_count'] for p in result['summary']['players']],[5,2])
-        self.assertEqual(result['match']['scores'],{'A':0,'B':0})
+        self.assertEqual(result['summary']['total_bounces'],1)
+        self.assertNotIn('match',result)
         self.assertNotIn('annotations',result)
         self.assertEqual(api._jobs[self.id]['result']['annotations'][6]['line_call']['verdict'],'IN')
         result=api.review_bounce(self.id,api.BounceReview(frame=6,action='reject'))['result']
-        self.assertEqual(result['summary']['total_hits'],7)
+        self.assertEqual(result['summary']['total_bounces'],0)
         self.assertNotIn('verdict',result['events'][0])
         self.assertIsNone(api._jobs[self.id]['result']['annotations'][6]['line_call'])
 
@@ -56,25 +54,12 @@ class AdjudicationApiTests(unittest.TestCase):
         event=result['events'][0]
         self.assertEqual(event['frame'],6);self.assertAlmostEqual(event['t'],.25)
 
-    def test_new_match_resets_both_scores_and_receiver_win_does_not_score(self):
-        api.review_match(self.id,api.MatchReview(action='reset',serving_team='A'))
-        api.review_match(self.id,api.MatchReview(action='confirm_rally',rally_id=1,winner='A'))
-        result=api.review_match(self.id,api.MatchReview(action='confirm_rally',rally_id=2,winner='B'))['result']
-        self.assertEqual(result['match']['scores'],{'A':1,'B':0})
-        self.assertEqual(result['match']['rallies'][1]['status'],'side_out')
-        result=api.review_match(self.id,api.MatchReview(action='confirm_rally',rally_id=3,winner='B'))['result']
-        self.assertEqual(result['match']['scores'],{'A':1,'B':1})
-        result=api.review_match(self.id,api.MatchReview(action='reset',serving_team='B'))['result']
-        self.assertEqual(result['match']['scores'],{'A':0,'B':0})
-        self.assertTrue(all('confirmed_winner' not in r for r in result['rallies']))
 
-    def test_batch_public_ids_are_not_resorted_when_teammates_change_position(self):
+    def test_batch_public_events_ignore_legacy_hit_events(self):
         raw=copy.deepcopy(api._jobs[self.id]['_analysis'])
-        raw['meta']['stable_player_ids']=True
-        raw['players']={0:[dict(id=3,bbox=[600,30,630,80],state='det'),dict(id=4,bbox=[100,30,130,80],state='det')]}
         raw['events']=[dict(type='hit',frame=0,frame_exact=0.,t=0.,player_id=3)]
         _,events,_=api._player_summary(raw)
-        self.assertEqual(events[0]['player_label'],'P3')
+        self.assertEqual(events,[])
 
     def test_batch_result_accepts_subframe_ground_time_and_finishes(self):
         raw=copy.deepcopy(api._jobs[self.id]['_analysis'])

@@ -52,7 +52,7 @@ def main():
         cal = Path(r['meta']['calibration_source']) if r['meta'].get('calibration_source') else path_of(cfg, "calibration") / f"{cam}.json"
         Hs[cam] = CourtHomography.load(cal) if r['meta']['calibrated'] and cal.exists() else None
         nb = sum(e["type"] == "bounce" for e in r["events"])
-        print(f"    bóng: {len(r['ball'])} frame | bounce: {nb} | hit: {sum(e['type']=='hit' for e in r['events'])} | nghi lỗi kitchen: {sum(e['type']=='foot_fault_candidate' for e in r['events'])}")
+        print(f"    bóng: {len(r['ball'])} frame | bounce: {nb}")
     if "side" in result["cams"] and "top" in result["cams"]:
         result["fused"] = fuse_cams(result["cams"]["side"], result["cams"]["top"], Hs["side"], Hs["top"], a.offset, cfg)
     else:

@@ -1,4 +1,4 @@
-"""Pipeline phân tích 1 video: phát hiện bóng -> Kalman -> pose -> sự kiện (nảy / chạm / lỗi chân)."""
+"""Pipeline phân tích 1 video: phát hiện bóng -> Kalman -> pose -> sự kiện bóng chạm sân."""
 from __future__ import annotations
 import os
 import time
@@ -12,15 +12,14 @@ from .calibration_registry import find_calibration
 from .court import COURT_L, COURT_W, CourtHomography
 from .detectors import BallDetector, PoseTracker
 from .events import compute_events
-from .near_court import NearCourtTracker, apply_near_half_calls, mark_side_net_contacts
-from .paddles import PaddleDetector, attach_paddles
+from .near_court import NearCourtTracker, apply_near_half_calls
 from .tracker import BallTracker, finalize_track
 from .video_io import video_info
 from .frame_cache import ExactFrameCache
 from .camera_view import resolve_camera
 from .primary_view import PrimaryViewGate,restrict_events_to_scenes
 from .ground_contact import verify_ground_contacts,ball_shadow,ball_blur_axis,shadow_landings
-from .automatic_calls import estimate_floor_contacts,infer_shot_context,apply_play_faults,consolidate_floor_contacts,fitted_side_landings
+from .automatic_calls import estimate_floor_contacts,consolidate_floor_contacts,fitted_side_landings
 
 
 def _add_court_feet(persons, H, max_per_side: int = 2, view="side"):
@@ -142,9 +141,6 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         detector.prepare_video(video, max_frames=max_frames)
     check()
     tracker = BallTracker(**acfg["tracker"])
-    paddle = PaddleDetector(resolve(acfg.get('paddle_model', 'models/paddle_best.pt')),
-                            acfg.get('paddle_imgsz', 1280), acfg.get('paddle_conf', .35), device)
-    info['paddle_status'] = paddle.status
     pose = PoseTracker(
         acfg["pose_model"], acfg["pose_imgsz"], acfg["pose_conf"], device,
         view=view, **acfg.get("player", {}),
@@ -152,8 +148,6 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     from .player_identity import PlayerIdentity
     identity=PlayerIdentity('singles' if acfg.get('player',{}).get('player_count',4)==2 else 'doubles') if pose else None
     info['stable_player_ids']=identity is not None
-    if pose:
-        paddle.generic_model = getattr(pose, 'det_model', None)
     if pose and view == 'side' and not acfg.get('side_primary_view_only',True):
         if start_frame:pose.prepare_video(video,start_frame=start_frame,max_frames=max_frames)
         else:pose.prepare_video(video, max_frames=max_frames)
@@ -173,7 +167,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     analysis_spans=[];skipped_frames=0
     previous_time = -1.
     frame_cache=ExactFrameCache() if acfg.get("reuse_identical_frames",True) else None
-    cached_dets=[];cached_faces=[];pose_unique=None
+    cached_dets=[];pose_unique=None
     near = NearCourtTracker(fps,H,view,full_court=(view!='side' or acfg.get('side_court_scope','near')=='full')) if acfg.get('automatic_near_court',True) else None
     try:
         while f < n:
@@ -271,21 +265,6 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 timing['players'] += time.perf_counter()-tick
                 last_persons = persons
                 pose_unique=frame_cache.unique_id if frame_cache is not None else None
-            # Paddle inference runs on every frame, even when body pose is strided.
-            # Copy the person records so an old frame's paddle is never overwritten.
-            tick = time.perf_counter()
-            if duplicate:paddle_detections=list(cached_faces)
-            else:
-                paddle_detections = paddle(frame)
-                if acfg.get('paddle_local_recovery', True):
-                    paddle_detections.extend(paddle.recover(frame, persons, o, paddle_detections))
-                cached_faces=list(paddle_detections)
-            persons = attach_paddles(persons, paddle_detections)
-            if paddle_detections:
-                observations['paddle_frames'] += 1
-            if any(person.get('paddles') for person in persons):
-                observations['owned_paddle_frames'] += 1
-            timing['paddles'] += time.perf_counter()-tick
             if persons:
                 players[f] = persons
             if acfg.get('write_preview', True) and f % 5 == 0:
@@ -311,9 +290,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     from .contact_localization import refine_bounce_locations
     events=refine_bounce_locations(events,ball,fps,view)
     if near is not None:
-        events=infer_shot_context(events,players,near.history,fps,ball)
-        if view=='side':events=mark_side_net_contacts(events,ball,near.history,fps)
-        events=apply_play_faults(apply_near_half_calls(events,players,near.history,fps,cfg,automatic=True),stroke_faults=False,keep_dead_landings=True)
+        events=apply_near_half_calls(events,players,near.history,fps,cfg,automatic=True)
     if acfg['court'].get('strict_var', False):
         from .adjudication import strict_candidate
         events = [strict_candidate(e) if e['type'] == 'bounce' else e for e in events]
@@ -326,7 +303,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                  'primary_view_only':primary is not None,'stable_player_ids':identity is not None,
                  'calibration_source': str(calib_path) if H is not None else None,
                  'calibration_fit_rms_cm': H.meta.get('rms_cm') if H is not None else None,
-                 "ball_model": detector.note, 'paddle_status': paddle.status,
+                 "ball_model": detector.note,
                  'processing_seconds': round(elapsed, 3), 'processing_fps': round((f-start_frame)/max(elapsed, 1e-6), 2),
                  'timing_seconds': {key: round(value, 3) for key, value in timing.items()},
                  'contact_observations': dict(observations),

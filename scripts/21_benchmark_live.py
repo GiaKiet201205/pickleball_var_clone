@@ -1,4 +1,4 @@
-"""Measure actual ball/person/paddle throughput; no training or weight changes."""
+"""Measure ball and person inference throughput."""
 import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -9,7 +9,6 @@ import cv2
 import torch
 from pickvar.config import load_config,resolve
 from pickvar.detectors import BallDetector,PoseTracker
-from pickvar.paddles import PaddleDetector
 
 
 def main():
@@ -28,8 +27,7 @@ def main():
     ball=side if side.is_file() else resolve(cfg['ball_model'])
     report=dict(cuda_available=torch.cuda.is_available(),requested_device=a.device or 'auto',source_fps=fps,modules={})
     constructors={'ball':lambda:BallDetector(ball,cfg['ball_imgsz'],cfg['ball_conf'],device),
-                  'person_pose':lambda:PoseTracker(cfg['pose_model'],cfg['pose_imgsz'],cfg['pose_conf'],device,view='side',**cfg['player']),
-                  'paddle':lambda:PaddleDetector(resolve(cfg['paddle_model']),cfg['paddle_imgsz'],cfg['paddle_conf'],device)}
+                  'person_pose':lambda:PoseTracker(cfg['pose_model'],cfg['pose_imgsz'],cfg['pose_conf'],device,view='side',**cfg['player'])}
     for name,create in constructors.items():
         model=create();predict=model.stream_frame if a.online and name=='person_pose' else model
         predict(frame)  # warm-up is excluded from throughput
@@ -41,7 +39,7 @@ def main():
             times.append(time.perf_counter()-start);counts.append(len(observations))
         report['modules'][name]=dict(seconds=sum(times)/len(times),detections=len(observations),detections_by_repeat=counts,path=getattr(model,'live_person_path',None))
         print(name,report['modules'][name],flush=True)
-    m=report['modules'];base=m['ball']['seconds']+m['paddle']['seconds']+m['person_pose']['seconds']/(1 if a.online else cfg['pose_stride'])
+    m=report['modules'];base=m['ball']['seconds']+m['person_pose']['seconds']/(1 if a.online else cfg['pose_stride'])
     report.update(online=a.online,optimistic_source_fps=1/base,includes_recovery_or_geometry=False,
                   note='Warm single-frame timing, excluding recovery, decoding, geometry and event overhead; not an end-to-end realtime certification.')
     out=resolve(a.output);out.parent.mkdir(parents=True,exist_ok=True);out.write_text(json.dumps(report,ensure_ascii=False,indent=2))

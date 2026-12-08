@@ -1,5 +1,0 @@
-names:
-  0: paddle_face
-path: /home/giakiet/Desktop/pickleball_var/data/paddle_dataset
-train: images/train
-val: images/val

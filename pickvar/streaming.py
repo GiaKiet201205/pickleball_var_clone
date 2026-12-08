@@ -10,12 +10,10 @@ import numpy as np
 from .config import resolve
 from .camera_view import camera_from_frame
 from .detectors import BallDetector,PoseTracker
-from .paddles import PaddleDetector,attach_paddles
 from .tracker import BallTracker
 from .near_court import NearCourtTracker
 from .primary_view import PrimaryViewGate
 from .court import COURT_W,COURT_L
-from .rally_rules import automatic_match,rally_outcomes
 
 
 MAX_PACKET=12*1024*1024
@@ -62,11 +60,10 @@ class FrameStreamAnalyzer:
         self.cfg['analyze'].setdefault('player',{})['player_count']=2 if mode=='singles' else 4
         self.summary_factory=summary_factory;self.label_assigner=label_assigner;self.models_factory=models_factory
         self.event_cfg=copy.deepcopy(self.cfg);self.summary=summary_factory();self.models=None;self.identity=None;self.votes=[];self.sample=-1;self.epoch=None
-        self.previous_t=None;self.last_full_ball_t=None;self.last_people_t=None;self.last_paddle_t=None;self.tracking_fps=None;self.previous_shape=None;self.clock={};self.visual_samples={};self.motion_samples={};self.raw=deque();self.people={};self.projections={};self.spans=[]
+        self.previous_t=None;self.last_full_ball_t=None;self.last_people_t=None;self.tracking_fps=None;self.previous_shape=None;self.clock={};self.visual_samples={};self.motion_samples={};self.raw=deque();self.people={};self.projections={};self.spans=[]
         self.labels={};self.tracked=Counter();self.events=[];self.event_cursor=0;self.heat=Counter()
         self.intervals=deque(maxlen=20);self.sample_fps=30.;self.started=time.perf_counter();self.frames_seen=0
-        self._rule_signature=None;self._rallies=[];self._match=automatic_match([],[],mode)
-        self.match_start=0.;self.max_seen_time=-1.;self.review_until=-1.;self.primary=None;self.near=None;self.previous_small=None
+        self.max_seen_time=-1.;self.review_until=-1.;self.primary=None;self.near=None;self.previous_small=None
 
     def _configure(self,camera):
         self.camera=camera;self.view='topdown' if camera=='top' else 'side'
@@ -84,9 +81,7 @@ class FrameStreamAnalyzer:
             from .model_pool import shared_models
             with shared_models():
                 self.models=(BallDetector(path,acfg['ball_imgsz'],acfg['ball_conf'],device),
-                         PoseTracker(acfg['pose_model'],acfg['pose_imgsz'],acfg['pose_conf'],device,view=self.view,**acfg['player']),
-                         PaddleDetector(resolve(acfg['paddle_model']),acfg['paddle_imgsz'],acfg['paddle_conf'],device))
-        self.models[2].generic_model=getattr(self.models[1],'det_model',None)
+                         PoseTracker(acfg['pose_model'],acfg['pose_imgsz'],acfg['pose_conf'],device,view=self.view,**acfg['player']))
         if camera=='side':
             from .side_ball import SideBallRecovery
             self.models[0].side_recovery=SideBallRecovery()
@@ -98,7 +93,7 @@ class FrameStreamAnalyzer:
         if self.identity:self.identity.reset_motion()
         self.visual_samples.clear();self.motion_samples.clear();self.raw.clear();self.people.clear();self.projections.clear();self.spans.clear();self.intervals.clear()
         self.previous_t=None;self.previous_small=None
-        self.last_full_ball_t=None;self.last_people_t=None;self.last_paddle_t=None
+        self.last_full_ball_t=None;self.last_people_t=None
         if self.models:
             self.tracker.kf=None;self.tracker.last_measurement=None;self.tracker._static.clear()
             pose=self.models[1];pose.tracker.tracks.clear();pose.tracker.previous_gray=None
@@ -127,7 +122,6 @@ class FrameStreamAnalyzer:
         self.events.sort(key=lambda e:e['t'])
         return added
 
-    def reset_match(self,t):self.match_start=max(0.,float(t))
 
     def process(self,header,frame):
         tick=time.perf_counter();t=float(header['time']);source_fps=float(header['fps']);epoch=header['epoch']
@@ -176,7 +170,7 @@ class FrameStreamAnalyzer:
             self.tracker.kf=None;self.tracker.last_measurement=None;self.tracker._static.clear()
         point=None;persons=[];current_labels={}
         if accepted:
-            detector,pose,paddle=self.models
+            detector,pose=self.models[:2]
             self.near.interval=max(1,round(self.sample_fps*.5))
             if self.primary is not None and self.primary.last_check==f:
                 snapshot,_=self.near.update(f,frame,detected=self.primary.detected)
@@ -222,12 +216,6 @@ class FrameStreamAnalyzer:
                 pose.prepare_frame(frame);pose._ball_detections=dets
                 persons=pose.track(frame,[])
             if self.identity:persons=self.identity.update(frame,persons,t)
-            fresh_paddle=force_models or self.last_paddle_t is None or t-self.last_paddle_t>=.065
-            faces=[]
-            if fresh_paddle:
-                faces=paddle(frame);self.last_paddle_t=t
-                if self.cfg['analyze'].get('paddle_local_recovery',True):faces.extend(paddle.recover(frame,persons,point,faces))
-            persons=attach_paddles(persons,faces)
             if persons:self.people[f]=persons
             current_labels=({p['id']:f"P{p['id']}" for p in persons} if self.identity else self.label_assigner(self.people,frame.shape,self.mode,self.labels,{p['id'] for p in persons}))
             self.labels.update(current_labels)
@@ -248,27 +236,19 @@ class FrameStreamAnalyzer:
         summary,_,_=self.summary.update(self.raw,self.people,f,self.sample_fps,None,self.view if self.camera else 'side',self.event_cfg,self.labels,self.tracked,
                                         self.projections,self.spans,mode=self.mode,frame_times={k:v['time'] for k,v in self.clock.items()},visual_samples=self.visual_samples,motion_samples=self.motion_samples)
         new=self.summary.event_log[self.event_cursor:];self.event_cursor=len(self.summary.event_log)
-        added=self._remember_events([self._public_event(e) for e in new])
-        preview=[self._public_event(e) for e in getattr(self.summary,'provisional_events',[]) if e.get('type') in ('hit','bounce')]
+        added=self._remember_events([self._public_event(e) for e in new if e.get('type')=='bounce'])
+        preview=[self._public_event(e) for e in getattr(self.summary,'provisional_events',[]) if e.get('type')=='bounce']
         preview=[e for e in preview if e['t']>self.review_until and not any(old['type']==e['type'] and old.get('player_label')==e.get('player_label') and abs(old['t']-e['t'])<.12 for old in self.events[-20:])]
         combined=sorted(self.events+preview,key=lambda e:e['t'])
-        # Only the observed suffix can establish scoring context.
-        match_events=[e for e in combined if e['t']>=self.match_start]
-        signature=(self.match_start,len(self.events),tuple((round(e['t'],3),e.get('verdict'),e.get('rule_reason'),e.get('player_label'),e.get('contact_history_incomplete',False)) for e in preview))
-        if signature!=self._rule_signature:
-            self._rallies=rally_outcomes(match_events,self.mode,automatic=True);self._match=automatic_match(match_events,self._rallies,self.mode)
-            self._rule_signature=signature
-        rallies=self._rallies[-8:];match=dict(self._match,rallies=self._match['rallies'][-8:])
         public_people=[dict(id=current_labels[p['id']],team=('A' if current_labels[p['id']]=='P1' else 'B') if self.mode=='singles' else ('A' if current_labels[p['id']] in ('P1','P2') else 'B'),
-                            bbox=p['bbox'],paddles=p.get('paddles',[])) for p in persons if p['id'] in current_labels]
+                            bbox=p['bbox']) for p in persons if p['id'] in current_labels]
         annotation=dict(frame=round(t*source_fps),time=t,fps=source_fps,sample_fps=self.sample_fps,width=frame.shape[1],height=frame.shape[0],
                         transport='frames',frame_index_is_estimated=True,view=self.view if self.camera else None,players=public_people,
                         ball=[point['x'],point['y']] if point and point.get('state')=='det' else None,
                         ball_state=point.get('state') if point else None,ball_seg=point.get('seg') if point else None,
                         primary_view=self.primary.status() if self.primary else None)
-        counts=Counter(e['player_label'] for e in combined if e['type']=='hit' and e.get('player_label'))
         public_summary=[dict(id=label,team=('A' if label=='P1' else 'B') if self.mode=='singles' else ('A' if label in ('P1','P2') else 'B'),
-                             hit_count=counts[label],tracked_frames=self.tracked[label]) for label in ('P1','P2')+(() if self.mode=='singles' else ('P3','P4'))]
+                             hit_count=0,tracked_frames=self.tracked[label]) for label in ('P1','P2')+(() if self.mode=='singles' else ('P3','P4'))]
         # Bound temporal observations independently of video/camera duration.
         _,window=self.summary.limits(self.sample_fps,self.cfg);cut=f-window
         while self.raw and self.raw[0]['f']<cut:self.raw.popleft()
@@ -282,7 +262,6 @@ class FrameStreamAnalyzer:
                     frame_processing_ms=round(elapsed*1000,1),received_fps=round(1/float(np.median(self.intervals)),2) if self.intervals else 0,coverage_limited=sparse or self.sample_fps<source_fps*.6,
                     near_court_status=self.near.status() if self.near else dict(ready=False,message='Đang tìm góc sân trên khung hiện tại.'),
                     snapshot=dict(camera=self.camera,mode=self.mode,meta=dict(width=frame.shape[1],height=frame.shape[0],fps=source_fps,calibrated=False,
-                                     near_court_status=self.near.status() if self.near else None,transport='frames',paddle_status=self.models[2].status if self.models else None),
-                                  summary=dict(duration_seconds=t,total_hits=sum(counts.values()),players=public_summary,unassigned_hits=0),
-                                  heatmap=[dict(x=(x+.5)/24,y=(y+.5)/53,count=n) for (x,y),n in self.heat.items()],heatmap_space='normalized_court',
-                                  rallies=rallies,match=match))
+                                     near_court_status=self.near.status() if self.near else None,transport='frames'),
+                                  summary=dict(duration_seconds=t,total_bounces=sum(e['type']=='bounce' and e.get('ground_contact') in ('confirmed','estimated') for e in combined),players=public_summary),
+                                  heatmap=[dict(x=(x+.5)/24,y=(y+.5)/53,count=n) for (x,y),n in self.heat.items()],heatmap_space='normalized_court'))

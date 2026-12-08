@@ -153,9 +153,8 @@ class GroundTests(unittest.TestCase):
             cv2.circle(image,(x+distance,y),2,(20,20,20),-1)
             images.append(image);points.append([(float(x),float(y),.95)])
         detector=MagicMock(side_effect=points);detector.recover.return_value=[];detector.note='measured synthetic ball'
-        paddle=MagicMock(return_value=[]);paddle.recover.return_value=[];paddle.status={}
         cap=MagicMock();cap.read.side_effect=[(True,image) for image in images];cap.get.side_effect=[1000*f/30 for f in range(36)]
-        with patch('pickvar.pipeline.video_info',return_value={'fps':30,'n_frames':36,'width':720,'height':1280}),patch('pickvar.pipeline.cv2.VideoCapture',return_value=cap),patch('pickvar.pipeline.BallDetector',return_value=detector),patch('pickvar.pipeline.PaddleDetector',return_value=paddle):
+        with patch('pickvar.pipeline.video_info',return_value={'fps':30,'n_frames':36,'width':720,'height':1280}),patch('pickvar.pipeline.cv2.VideoCapture',return_value=cap),patch('pickvar.pipeline.BallDetector',return_value=detector):
             r=analyze_camera('/tmp/nonexistent_top_floor.webm','top',cfg,use_pose=False)
         event=next(e for e in r['events'] if e['type']=='bounce')
         self.assertEqual(event['ground_contact'],'confirmed')
