@@ -24,14 +24,18 @@ ratio = import_module("25_score_tracking").ratio
 class MotionAcquireTracker(BallTracker):
     """Experimental consecutive moving-tracklet confirmation on acquisition."""
 
-    def __init__(self, confirm=2, **kwargs):
+    def __init__(self, confirm=2, acquire_conf=0., **kwargs):
         super().__init__(**kwargs)
         self.confirm = confirm
+        self.acquire_conf = float(acquire_conf)
         self.history = []
         self.history_frame = None
 
     def _start_candidate(self, f, dets):
+        dets = [d for d in dets if d[2] >= self.acquire_conf]
         if not dets:
+            self.history = []
+            self.history_frame = None
             return None
         if self.history_frame != f - 1:
             self.history = []
@@ -79,7 +83,7 @@ class MotionAcquireTracker(BallTracker):
         return result
 
 
-def replay(report, profile, cfg, confirm, conf):
+def replay(report, profile, cfg, confirm, conf, acquire_conf=0.):
     meta = report["pipeline"][profile]["meta"]
     spans = meta.get("analysis_spans")
     if spans is None:
@@ -88,7 +92,7 @@ def replay(report, profile, cfg, confirm, conf):
     candidates = {int(p["frame"]): p["candidates"] for p in report["per_frame"]}
     result = []
     for span in spans:
-        tracker = (MotionAcquireTracker(confirm=confirm, **cfg)
+        tracker = (MotionAcquireTracker(confirm=confirm, acquire_conf=acquire_conf, **cfg)
                    if confirm else BallTracker(**cfg))
         tracker.set_frame_size(meta["width"], meta["height"])
         points = []
@@ -107,6 +111,7 @@ def main():
     p.add_argument("--labels", type=Path, default=Path("data/labels/side"))
     p.add_argument("--profile", default="unfiltered")
     p.add_argument("--margin", type=float, default=3.0)
+    p.add_argument("--dual-conf", action="store_true", help="Compare separate acquisition and active tracking confidence floors")
     a = p.parse_args()
     cfg = load_config()["analyze"]["tracker"]
     print("Approximate cached replay: same candidates and scene spans per variant.")
@@ -116,20 +121,30 @@ def main():
         stem = re.sub(r"[^0-9A-Za-z_-]+", "-", Path(report["video"]).stem).strip("-") or "video"
         original = report["pipeline"][a.profile]
         print(f"\n===== {path} =====")
-        print("variant           correct  wrong  missing   P       R       F1")
+        print("variant                       correct  wrong  missing   P       R       F1")
         def show(name):
             c = evaluate(report, a.profile, a.labels, stem, a.margin)
             tp = c["track_correct"]
             fp = c["track_wrong_positive"] + c["track_false_negative_frame"]
             fn = c["positive"] - tp
-            print(f"{name:17} {tp:7} {fp:6} {c['track_missing']:8}   "
+            print(f"{name:29} {tp:7} {fp:6} {c['track_missing']:8}   "
                   f"{ratio(tp,tp+fp):7} {ratio(tp,tp+fn):7} {ratio(2*tp,2*tp+fp+fn)}")
         show("saved pipeline")
-        for confirm, conf in [(0, .05), (0, .10), (0, .20),
-                              (2, .05), (3, .05), (2, .10), (3, .10)]:
-            ball = replay(report, a.profile, cfg, confirm, conf)
+        if a.dual_conf:
+            # Keep the current track's weaker measurements available. Require
+            # higher-confidence observations only when acquiring a new track.
+            variants = [(0, .05, .05), (0, .10, .10),
+                        (2, .10, .10), (2, .05, .10), (2, .075, .10),
+                        (2, .05, .15), (2, .075, .15), (3, .05, .10)]
+        else:
+            variants = [(0, .05, .05), (0, .10, .10), (0, .20, .20),
+                        (2, .05, .05), (3, .05, .05), (2, .10, .10), (3, .10, .10)]
+        for confirm, conf, acquire_conf in variants:
+            ball = replay(report, a.profile, cfg, confirm, conf, acquire_conf)
             report["pipeline"][a.profile] = dict(original, ball=ball)
-            show(f"acq{confirm}/conf{conf:.2f}")
+            name = (f"n{confirm}/start{acquire_conf:.3f}/keep{conf:.3f}"
+                    if a.dual_conf else f"acq{confirm}/conf{conf:.2f}")
+            show(name)
         report["pipeline"][a.profile] = original
     print("\nExperimental replay only. Validate the winning variant in the real pipeline.")
 
