@@ -46,7 +46,9 @@ def main():
     fps=cap.get(cv2.CAP_PROP_FPS) or 30.
     primary=PrimaryViewGate(fps,"side")
     near=NearCourtTracker(fps,view="side",full_court=cfg.get("side_court_scope","near")=="full",stabilize=not a.legacy)
-    print("Court mode:", "legacy" if a.legacy else "temporal lock", flush=True)
+    if not a.legacy:
+        near.interval=primary.interval
+    print("Court mode:", "legacy" if a.legacy else "temporal lock (with provisional preview)", flush=True)
     counts=Counter();f=0;paused=False
     window="Side court check"
     if not a.no_view:
@@ -86,7 +88,11 @@ def main():
             f+=1
             if a.no_view:
                 continue
-            draw(frame,projection)
+            if projection is None and accepted and not a.legacy and near.provisional is not None:
+                draw(frame,{"H":near.provisional.projection().H.tolist(),"geometry_held":True})
+                state="PROVISIONAL - NOT LOCKED"
+            else:
+                draw(frame,projection)
             cv2.putText(frame,f"Frame {f-1} | {(f-1)/fps:.2f}s | {state}",(15,32),
                         cv2.FONT_HERSHEY_SIMPLEX,.7,(0,0,0),4,cv2.LINE_AA)
             cv2.putText(frame,f"Frame {f-1} | {(f-1)/fps:.2f}s | {state}",(15,32),
