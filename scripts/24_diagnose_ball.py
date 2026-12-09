@@ -88,7 +88,7 @@ def main():
     p.add_argument("--profile", default="unfiltered", help="Pipeline profile to display")
     p.add_argument("--save-video", action="store_true", help="Opt in to exporting raw_yolo.mp4 (off by default)")
     p.add_argument("--model",default="models/ball_best.pt")
-    p.add_argument("--camera",choices=["auto","side","top"],default="auto")
+    p.add_argument("--camera",choices=["auto","side"],default="side")
     p.add_argument("--device")
     p.add_argument("--max-frames",type=int,default=600,help="0 = entire video")
     p.add_argument("--output",default="outputs/ball_diagnostics")

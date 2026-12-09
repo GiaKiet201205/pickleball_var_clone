@@ -1,4 +1,4 @@
-# Pickleball VAR — Court & Bounce
+# Pickleball VAR — Court & Bounce (Side only)
 Bản clone tập trung vào **nhận diện sân từ video và điểm bóng chạm mặt sân**. Không phát hiện vợt, suy luận người đánh hoặc tính điểm cú đánh/trận đấu. Nhận diện người được giữ để hỗ trợ lọc che khuất và điểm nảy giả.
 
 ## Chạy MVP từ video
@@ -24,9 +24,8 @@ Chọn video, kiểm tra hình sân, quỹ đạo bóng và các điểm nảy. 
 
 ## Huấn luyện bóng
 ```bash
-python scripts/01_extract_frames.py --cam all --stride 6
-python scripts/02_prelabel.py --cam all
-python scripts/03_label_ball.py --cam top
+python scripts/01_extract_frames.py --cam side --stride 6
+python scripts/02_prelabel.py --cam side
 python scripts/03_label_ball.py --cam side
 python scripts/04_prepare_dataset.py
 python scripts/05_train.py
@@ -46,7 +45,7 @@ Web phân tích toàn bộ video trước khi phát lại. Vòng xanh là detect
 python scripts/24_diagnose_ball.py --video test.mp4 --max-frames 600 --output outputs/diag_test
 python scripts/24_diagnose_ball.py --video test.mp4 --tiles --compare-filters --output outputs/diag_test_tiles
 ```
-Xem `raw_yolo.mp4` và `diagnostics.json`: số frame có candidate không phải accuracy, cần kiểm tra hình thực tế. So sánh full/tile, filtered và final measured. Dùng `--with-pose` để so với web, `--max-frames 0` cho cả video.
+Xem `diagnostics.json` bằng `--report ... --view tracking` (MP4 chỉ khi bật `--save-video`): số frame có candidate không phải accuracy, cần kiểm tra hình thực tế. So sánh full/tile, filtered và final measured. Dùng `--with-pose` để so với web, `--max-frames 0` cho cả video.
 
 Thêm 300–500 ảnh đã duyệt mỗi video mới, gồm cả frame âm tính. Ví dụ:
 ```bash
@@ -56,3 +55,6 @@ python scripts/04_prepare_dataset.py --name ball_all_video --val-video test
 python scripts/05_train.py --data data/dataset/ball_all_video/dataset.yaml --model models/ball_best.pt --epochs 40 --batch 4 --output-model models/ball_candidate.pt
 ```
 Không ghi đè weights cũ. Giữ video validation riêng, không chọn model theo video test cuối cùng; các clip cùng trận không được nằm ở hai tập.
+
+## Phạm vi camera
+Web, phân tích video, luồng live và dataset mới chỉ dùng Side. `auto` cũ được ánh xạ về Side; không tự chuyển sang Top. Dữ liệu/weights và các hàm hình học Top cũ được giữ để phục hồi và đọc kết quả trước đây, không dùng trong luồng Side mặc định. Dataset hiện hữu không tự bị xóa hoặc tạo lại; chạy `python scripts/04_prepare_dataset.py --name ball_all_video --val-video validation --overwrite` nếu muốn tái tạo tập chỉ gồm Side. Mô hình cũ đã huấn luyện với Top vẫn giữ nguyên.

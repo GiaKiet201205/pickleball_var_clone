@@ -28,7 +28,7 @@ def spaced(items, count):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--video", required=True, type=Path)
-    p.add_argument("--cam", choices=["side", "top"], default="side")
+    p.add_argument("--cam", choices=["side"], default="side")
     p.add_argument("--model", default="models/ball_candidate.pt")
     p.add_argument("--device", default="0")
     p.add_argument("--scan", type=int, default=600)
