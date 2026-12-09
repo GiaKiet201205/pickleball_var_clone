@@ -43,7 +43,7 @@ def main():
         dst = resolve(a.output_model)
         dst.parent.mkdir(parents=True,exist_ok=True)
         shutil.copy2(best, dst)
-        print(f"\nĐã lưu model: {dst}\nBước tiếp:  python scripts/06_calibrate_court.py --cam top")
+        print(f"\nĐã lưu model: {dst}\nBước tiếp:  python scripts/06_calibrate_court.py --cam side")
 
 
 if __name__ == "__main__":

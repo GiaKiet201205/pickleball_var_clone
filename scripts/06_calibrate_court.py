@@ -4,7 +4,7 @@ LƯU Ý: click vào mép NGOÀI của vạch (vì kích thước sân tính tớ
 
 Phím:  chuột TRÁI = chọn điểm hiện tại   s = bỏ qua điểm này (không nhìn thấy)   u = hoàn tác
        ENTER/c = tính Homography (khi >= 4 điểm)   q/ESC = thoát
-Ví dụ: python scripts/06_calibrate_court.py --cam top
+Ví dụ: python scripts/06_calibrate_court.py --cam side
        python scripts/06_calibrate_court.py --cam side --video data/videos/side/tran1.mp4 --frame 300
 """
 import sys
@@ -25,7 +25,7 @@ WIN = "Calibrate: click landmark (s=skip u=undo ENTER=compute q=quit)"
 def main():
     cfg = load_config(); ensure_dirs(cfg)
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cam", required=True)
+    ap.add_argument("--cam", default="side", choices=["side"])
     ap.add_argument("--video"); ap.add_argument("--image"); ap.add_argument("--frame", type=int, default=0)
     ap.add_argument("--max-w", type=int, default=1500); ap.add_argument("--max-h", type=int, default=850)
     a = ap.parse_args()
@@ -54,7 +54,7 @@ def main():
     for lm in LANDMARKS:
         print(f"  {lm['id']:>2}. {lm['desc']}")
     print("\nQuy ước: baseline A là đầu sân bạn chọn; đứng ở A nhìn về lưới: biên TRÁI là X=0. "
-          "Dùng CÙNG quy ước cho cả 2 camera để toạ độ khớp nhau.\n")
+          "Giữ quy ước cố định cho camera Side.\n")
     while True:
         view = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else img.copy()
         for (i, x, y) in pts:

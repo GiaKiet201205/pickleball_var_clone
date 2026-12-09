@@ -47,7 +47,7 @@ def write_box(path, box, W, H):
 def main():
     cfg = load_config(); ensure_dirs(cfg)
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cam", required=True)
+    ap.add_argument("--cam", default="side", choices=["side"])
     ap.add_argument("--start", type=int, default=0)
     ap.add_argument("--max-w", type=int, default=1500)
     ap.add_argument("--max-h", type=int, default=850)

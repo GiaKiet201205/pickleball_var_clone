@@ -26,7 +26,7 @@ def split_videos(groups,val_ratio=.2,seed=42,val_videos=None):
 def main():
     cfg=load_config();dc=cfg["dataset"]
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--cams",nargs="+",default=cams_of(cfg))
+    ap.add_argument("--cams",nargs="+",choices=["side"],default=["side"])
     ap.add_argument("--name",default="ball_all_video")
     ap.add_argument("--val-ratio",type=float,default=dc["val_ratio"])
     ap.add_argument("--val-video",action="append",help="Tên stem đã sanitize, có thể dùng nhiều lần")

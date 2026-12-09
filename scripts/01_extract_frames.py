@@ -14,7 +14,7 @@ def main():
     cfg = load_config(); ensure_dirs(cfg)
     ex = cfg["extract"]
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cam", default="all", help="top | side | all")
+    ap.add_argument("--cam", default="side", choices=["side", "all"], help="Side camera only")
     ap.add_argument("--video", help="chỉ xử lý 1 file video cụ thể")
     ap.add_argument("--stride", type=int, default=ex["stride"])
     ap.add_argument("--max-frames", type=int, default=ex["max_frames"])
@@ -43,7 +43,7 @@ def main():
                                ex["motion_threshold"], a.max_frames, progress=prog)
             bar.close()
             print(f"    -> {r['saved']} ảnh (stride={r['stride']}, {r['fps']:.1f} fps)")
-    print("\nXong. Bước tiếp theo:  python scripts/02_prelabel.py   rồi   python scripts/03_label_ball.py --cam top")
+    print("\nXong. Bước tiếp theo:  python scripts/02_prelabel.py   rồi   python scripts/03_label_ball.py --cam side")
 
 
 if __name__ == "__main__":

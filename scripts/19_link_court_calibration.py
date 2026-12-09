@@ -16,7 +16,7 @@ from pickvar.calibration_registry import register_calibration
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--cam',required=True,choices=['top','side'])
+    parser.add_argument('--cam',required=True,choices=['side'])
     parser.add_argument('--video',type=Path)
     parser.add_argument('--calibration',type=Path)
     parser.add_argument('--frame',type=int,default=0)

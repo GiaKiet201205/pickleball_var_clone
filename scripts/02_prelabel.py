@@ -10,7 +10,7 @@ from pickvar.config import load_config, path_of, cams_of, ensure_dirs, resolve
 def main():
     cfg = load_config(); ensure_dirs(cfg)
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cam", default="all")
+    ap.add_argument("--cam", default="side", choices=["side", "all"])
     ap.add_argument("--model", default="yolo11s.pt")
     ap.add_argument("--classes", type=int, nargs="+", default=[32])
     ap.add_argument("--conf", type=float, default=0.05)
