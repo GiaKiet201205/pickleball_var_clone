@@ -3,6 +3,7 @@ import argparse
 import json
 import math
 from pathlib import Path
+from collections import OrderedDict
 import cv2
 
 
@@ -10,6 +11,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--video",required=True,type=Path)
     p.add_argument("--max-frames",type=int,default=600,help="Number of frames from start; 0=all")
+    p.add_argument("--start-at",type=int,default=0,help="Initial displayed frame; does not change the reviewed interval")
     p.add_argument("--output",type=Path,default=Path("outputs/bounce_review/validation_first600.json"))
     a=p.parse_args()
     if a.max_frames<0:p.error("--max-frames must be nonnegative")
@@ -49,7 +51,26 @@ def main():
         tmp.write_text(json.dumps(data,indent=2,ensure_ascii=False),encoding="utf-8")
         tmp.replace(a.output)
 
-    f=0;paused=True;dirty=False
+    if not 0<=a.start_at<limit:
+        cap.release();p.error("--start-at outside review interval")
+    # Avoid random decoder seeking: frame numbering must match sequential
+    # inference/audit even on videos with irregular timestamps or keyframes.
+    cache=OrderedDict([(0,frame)])
+    decoded=0
+    def read_frame(target):
+        nonlocal cap,decoded
+        if target in cache:
+            return cache[target]
+        if target<=decoded:
+            cap.release();cap=cv2.VideoCapture(str(video));decoded=-1;cache.clear()
+            if not cap.isOpened():raise RuntimeError("Cannot reopen source video")
+        while decoded<target:
+            ok,new=cap.read()
+            if not ok:raise RuntimeError(f"Cannot decode source frame {decoded+1}")
+            decoded+=1;cache[decoded]=new
+            if len(cache)>32:cache.popitem(last=False)
+        return cache[target]
+    f=a.start_at;frame=read_frame(f);paused=True;dirty=False
     win="Manual bounce review"
     def mark(kind,xy=None):
         nonlocal complete,dirty
@@ -92,11 +113,7 @@ def main():
             elif key in (ord("d"),ord("D")):paused=True;target=min(limit-1,f+1)
             elif not paused:target=min(limit-1,f+1)
             if target!=f:
-                if target!=f+1 and not cap.set(cv2.CAP_PROP_POS_FRAMES,target):
-                    raise RuntimeError("Cannot seek source frame")
-                ok,new=cap.read()
-                if not ok:raise RuntimeError(f"Cannot decode frame {target}")
-                frame=new;f=target
+                frame=read_frame(target);f=target
             if f==limit-1:paused=True
     finally:
         cap.release()
