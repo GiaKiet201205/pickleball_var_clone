@@ -10,11 +10,12 @@ import cv2
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--video",required=True,type=Path)
-    p.add_argument("--max-frames",type=int,default=600,help="Number of frames from start; 0=all")
-    p.add_argument("--start-at",type=int,default=0,help="Initial displayed frame; does not change the reviewed interval")
+    p.add_argument("--start-frame",type=int,default=0,help="First frame of the reviewed interval (absolute index)")
+    p.add_argument("--max-frames",type=int,default=600,help="Number of frames from --start-frame; 0=remaining video")
+    p.add_argument("--start-at",type=int,default=None,help="Initial displayed frame; does not change the reviewed interval")
     p.add_argument("--output",type=Path,default=Path("outputs/bounce_review/validation_first600.json"))
     a=p.parse_args()
-    if a.max_frames<0:p.error("--max-frames must be nonnegative")
+    if a.max_frames<0 or a.start_frame<0:p.error("Frame limits must be nonnegative")
     video=a.video.expanduser().resolve()
     cap=cv2.VideoCapture(str(video))
     if not cap.isOpened():
@@ -22,8 +23,8 @@ def main():
     total=int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     fps=cap.get(cv2.CAP_PROP_FPS) or 30.
     if not math.isfinite(fps) or fps<=0:fps=30.
-    limit=min(total,a.max_frames) if a.max_frames else total
-    if limit<=0:
+    limit=min(total,a.start_frame+a.max_frames) if a.max_frames else total
+    if limit<=a.start_frame:
         cap.release();raise SystemExit("No readable frame count")
     ok,frame=cap.read()
     if not ok:
@@ -34,7 +35,7 @@ def main():
     a.output.parent.mkdir(parents=True,exist_ok=True)
     metadata=dict(video=str(video),video_bytes=video.stat().st_size,
                   total_frames=total,width=w,height=h,nominal_fps=fps,
-                  review_start=0,review_end=limit-1)
+                  review_start=a.start_frame,review_end=limit-1)
     marks={}
     complete=False
     if a.output.exists():
@@ -51,7 +52,8 @@ def main():
         tmp.write_text(json.dumps(data,indent=2,ensure_ascii=False),encoding="utf-8")
         tmp.replace(a.output)
 
-    if not 0<=a.start_at<limit:
+    if a.start_at is None:a.start_at=a.start_frame
+    if not a.start_frame<=a.start_at<limit:
         cap.release();p.error("--start-at outside review interval")
     # Avoid random decoder seeking: frame numbering must match sequential
     # inference/audit even on videos with irregular timestamps or keyframes.
@@ -91,7 +93,7 @@ def main():
             if e and e.get("image_xy") is not None:
                 x,y=e["image_xy"];px,py=round(x*dw/w),round(y*dh/h)
                 cv2.drawMarker(image,(px,py),(0,255,255),cv2.MARKER_CROSS,18,2)
-            label=f"Frame {f}/{limit-1} | {'PAUSED' if paused else 'PLAY 0.5x'} | marks {len(marks)}"
+            label=f"Frame {f}/{limit-1} (start {a.start_frame}) | {'PAUSED' if paused else 'PLAY 0.5x'} | marks {len(marks)}"
             if e:label+=" | "+e["kind"]
             if complete:label+=" | COMPLETE"
             cv2.putText(image,label,(10,28),cv2.FONT_HERSHEY_SIMPLEX,.6,(0,0,0),4,cv2.LINE_AA)
@@ -109,7 +111,7 @@ def main():
                     complete=True;save();print("Review marked complete.",flush=True)
                 else:print("C only works at last frame, after reviewing the entire range.",flush=True)
             target=f
-            if key in (ord("a"),ord("A")):paused=True;target=max(0,f-1)
+            if key in (ord("a"),ord("A")):paused=True;target=max(a.start_frame,f-1)
             elif key in (ord("d"),ord("D")):paused=True;target=min(limit-1,f+1)
             elif not paused:target=min(limit-1,f+1)
             if target!=f:
