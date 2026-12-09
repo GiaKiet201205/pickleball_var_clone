@@ -97,9 +97,12 @@ def main():
     p.add_argument("--with-pose",action="store_true")
     p.add_argument("--acquire-confirm",type=int,choices=[0,2,3],help="Experimental tracker acquisition confirmation frames")
     p.add_argument("--tracker-min-conf",type=float,help="Experimental candidate confidence floor inside tracker only")
+    p.add_argument("--acquire-min-conf",type=float,help="Additional confidence floor when acquiring a new ball track")
     a=p.parse_args()
     if a.tracker_min_conf is not None and not 0 <= a.tracker_min_conf <= 1:
         p.error("--tracker-min-conf must be between 0 and 1")
+    if a.acquire_min_conf is not None and not 0 <= a.acquire_min_conf <= 1:
+        p.error("--acquire-min-conf must be between 0 and 1")
     if a.report:
         if a.save_video:
             p.error("--save-video is only available during a new diagnostic run")
@@ -113,6 +116,8 @@ def main():
         ac["tracker"]["acquire_confirm"]=a.acquire_confirm
     if a.tracker_min_conf is not None:
         ac["tracker"]["min_candidate_conf"]=a.tracker_min_conf
+    if a.acquire_min_conf is not None:
+        ac["tracker"]["acquire_min_conf"]=a.acquire_min_conf
     if not model.is_file():raise SystemExit(f"Không có weights {model}. Không dùng COCO thay thế.")
     out=Path(a.output);out.mkdir(parents=True,exist_ok=True)
     d=BallDetector(model,ac["ball_imgsz"],ac["ball_conf"],a.device)
