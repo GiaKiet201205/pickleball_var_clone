@@ -34,6 +34,7 @@ def main():
     parser.add_argument("--video",required=True)
     parser.add_argument("--max-frames",type=int,default=600,help="0 = entire video")
     parser.add_argument("--no-view",action="store_true",help="Count states without GUI")
+    parser.add_argument("--legacy",action="store_true",help="Use the original per-refresh geometry without temporal stabilization")
     a=parser.parse_args()
     if a.max_frames<0:
         parser.error("--max-frames must be nonnegative")
@@ -44,7 +45,8 @@ def main():
         raise SystemExit("Cannot open video")
     fps=cap.get(cv2.CAP_PROP_FPS) or 30.
     primary=PrimaryViewGate(fps,"side")
-    near=NearCourtTracker(fps,view="side",full_court=cfg.get("side_court_scope","near")=="full")
+    near=NearCourtTracker(fps,view="side",full_court=cfg.get("side_court_scope","near")=="full",stabilize=not a.legacy)
+    print("Court mode:", "legacy" if a.legacy else "temporal lock", flush=True)
     counts=Counter();f=0;paused=False
     window="Side court check"
     if not a.no_view:
@@ -58,8 +60,7 @@ def main():
                 break
             accepted=primary.update(f,frame)
             if primary.changed:
-                near.current=None
-                near.last_refresh=-near.interval
+                near.reset_geometry()
             if not accepted:
                 near.current=None
                 near.history[f]=None
@@ -72,13 +73,13 @@ def main():
                 else:
                     projection,_=near.update(f,frame)
                 if projection is None:
-                    state="COURT UNAVAILABLE"
+                    state="COURT UNAVAILABLE: "+near.stability_state
                     counts["accepted_no_court"]+=1
                 elif projection.get("geometry_held"):
-                    state="HELD GEOMETRY"
+                    state="HELD GEOMETRY: "+near.stability_state
                     counts["held"]+=1
                 else:
-                    state="COURT AVAILABLE"
+                    state="COURT AVAILABLE: "+near.stability_state
                     counts["court"]+=1
             # This viewer does not need old snapshots: keep RAM bounded.
             near.history.clear()
@@ -109,6 +110,7 @@ def main():
         if not a.no_view:
             cv2.destroyAllWindows()
     print(f"Reviewed {f} frames; detected/retained court={counts['court']}; held={counts['held']}; accepted without court={counts['accepted_no_court']}; skipped={counts['skipped']}")
+    print(f"Rejected geometry updates: {near.rejected_updates}")
     print("Court availability is not geometry accuracy. Projected lines must be visually checked, especially the near half.")
     print("No YOLO inference, calibration writes or MP4 exports.")
 
