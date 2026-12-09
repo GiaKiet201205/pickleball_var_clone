@@ -82,13 +82,16 @@ def validate_geometry(frame, corners, partial=False):
                 support_score=float(np.mean(values)), coverage="partial" if partial else "full")
 
 
-def detect_geometry(frame):
+def detect_geometry(frame, allow_overhead=True):
     """Try existing court detectors with per-video image evidence, including rotated views."""
     height, width = frame.shape[:2]
     for rotations in (0, 1, 2, 3):
         image = np.ascontiguousarray(np.rot90(frame, rotations))
         candidates = []
-        for view, detector in (("perspective", detect_court_from_lines), ("overhead", detect_top_court)):
+        detectors = [("perspective", detect_court_from_lines)]
+        if allow_overhead:
+            detectors.append(("overhead", detect_top_court))
+        for view, detector in detectors:
             candidate = detector(image)
             if candidate is None:
                 continue
@@ -337,7 +340,7 @@ def analyze_video(video, model, output, device=None, max_frames=0, allow_generic
                 previous = None
                 last = -1
             if cut or f % interval == 0:
-                found = detect_geometry(frame)
+                found = detect_geometry(frame, allow_overhead=False)
                 if found is not None:
                     found = _aligned(current, found)
                     if current is None and snapshots:
@@ -384,7 +387,7 @@ def analyze_video(video, model, output, device=None, max_frames=0, allow_generic
         raise ValueError("No readable video frames")
     # No future observation beyond the last frame: don't extrapolate.
     if (f-1) not in snapshots:
-        found = detect_geometry(previous)
+        found = detect_geometry(previous, allow_overhead=False)
         found = _aligned(current, found) if found is not None else None
         if found is not None:
             found["scene"] = scene

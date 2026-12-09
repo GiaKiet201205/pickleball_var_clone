@@ -26,6 +26,8 @@ def fake_models(camera):
 class FrameStreamingTests(unittest.TestCase):
     def engine(self):
         cfg=load_config();cfg['analyze']['ball_local_recovery']=False
+        # Legacy internal geometry coverage; public application is Side-only.
+        cfg['cameras']['top']={'view':'topdown'}
         return FrameStreamAnalyzer(cfg,'top','doubles',api.LiveEventSummary,lambda *a:{},fake_models)
 
     def test_binary_packet_decodes_original_timestamp_and_pixels(self):
@@ -132,7 +134,7 @@ class FrameStreamingTests(unittest.TestCase):
         class Socket:
             def __init__(self):self.output=[];self.messages=iter([dict(type='websocket.receive',bytes=packet(header(),frame)),dict(type='websocket.disconnect')])
             async def accept(self):pass
-            async def receive_json(self):return dict(camera='top',mode='doubles')
+            async def receive_json(self):return dict(camera='side',mode='doubles')
             async def receive(self):return next(self.messages)
             async def send_json(self,message):self.output.append(message)
         socket=Socket();fake=MagicMock();fake.process.return_value=dict(type='frame_result',epoch=0,sequence=1,annotation={'time':0})
