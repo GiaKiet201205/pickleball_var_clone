@@ -98,7 +98,10 @@ def main():
     p.add_argument("--acquire-confirm",type=int,choices=[0,2,3],help="Experimental tracker acquisition confirmation frames")
     p.add_argument("--tracker-min-conf",type=float,help="Experimental candidate confidence floor inside tracker only")
     p.add_argument("--acquire-min-conf",type=float,help="Additional confidence floor when acquiring a new ball track")
+    p.add_argument("--max-interp",type=int,help="Maximum missing frames filled by final track interpolation (0 disables it)")
     a=p.parse_args()
+    if a.max_interp is not None and a.max_interp < 0:
+        p.error("--max-interp must be nonnegative")
     if a.tracker_min_conf is not None and not 0 <= a.tracker_min_conf <= 1:
         p.error("--tracker-min-conf must be between 0 and 1")
     if a.acquire_min_conf is not None and not 0 <= a.acquire_min_conf <= 1:
@@ -118,6 +121,8 @@ def main():
         ac["tracker"]["min_candidate_conf"]=a.tracker_min_conf
     if a.acquire_min_conf is not None:
         ac["tracker"]["acquire_min_conf"]=a.acquire_min_conf
+    if a.max_interp is not None:
+        ac["tracker"]["max_interp"]=a.max_interp
     if not model.is_file():raise SystemExit(f"Không có weights {model}. Không dùng COCO thay thế.")
     out=Path(a.output);out.mkdir(parents=True,exist_ok=True)
     d=BallDetector(model,ac["ball_imgsz"],ac["ball_conf"],a.device)
