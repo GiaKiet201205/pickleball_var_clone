@@ -199,13 +199,16 @@ class Kalman2D:
 class BallTracker:
     """Gọi update(frame_idx, detections) cho từng frame. detections = [(cx, cy, conf), ...]."""
 
-    def __init__(self, gate_px=80, max_missed=10, static_thresh=25, q=4.0, r=2.0, cell=8, gate_reference_px=1280, prefer_motion_on_acquire=False, acquire_confirm=0, min_candidate_conf=0., **_):
+    def __init__(self, gate_px=80, max_missed=10, static_thresh=25, q=4.0, r=2.0, cell=8, gate_reference_px=1280, prefer_motion_on_acquire=False, acquire_confirm=0, min_candidate_conf=0., acquire_min_conf=0., **_):
         self.gate_px, self.max_missed, self.static_thresh = gate_px, max_missed, static_thresh
         self.base_gate_px=float(gate_px);self.gate_reference_px=max(1.,float(gate_reference_px))
         self.prefer_motion_on_acquire=prefer_motion_on_acquire
         self.acquire_confirm=int(acquire_confirm)
         self.min_candidate_conf=float(min_candidate_conf)
-        if self.acquire_confirm not in (0, 2, 3) or not 0 <= self.min_candidate_conf <= 1:
+        self.acquire_min_conf=float(acquire_min_conf)
+        if (self.acquire_confirm not in (0, 2, 3)
+                or not 0 <= self.min_candidate_conf <= 1
+                or not 0 <= self.acquire_min_conf <= 1):
             raise ValueError('Invalid experimental acquisition settings')
         self._pending=[];self._pending_frame=None
         self._court_hint=None
@@ -265,7 +268,14 @@ class BallTracker:
         return result
 
     def _start_candidate(self,f,dets):
-        if not dets:return None
+        # A stricter acquisition threshold must not discard weaker
+        # measurements while an already-confirmed track is active.
+        if self.acquire_min_conf:
+            dets=[d for d in dets if d[2] >= self.acquire_min_conf]
+        if not dets:
+            if self.acquire_confirm:
+                self._pending=[];self._pending_frame=None
+            return None
         if self.acquire_confirm:
             return self._start_confirmed_candidate(f,dets)
         if not self.prefer_motion_on_acquire or len(dets)==1:
