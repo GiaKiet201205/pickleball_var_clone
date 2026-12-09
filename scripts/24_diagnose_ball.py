@@ -9,9 +9,84 @@ from pickvar.detectors import BallDetector
 from pickvar.pipeline import analyze_camera
 
 
+
+def view_report(report, video, mode="tracking", profile="unfiltered"):
+    """Play the source video with saved coordinates; never write an MP4."""
+    if mode != "raw" and profile not in report.get("pipeline", {}):
+        raise SystemExit(f"Không có profile {profile} trong báo cáo.")
+    raw = {p["frame"]: p["candidates"] for p in report.get("per_frame", [])}
+    track = {p["f"]: p for p in report.get("pipeline", {}).get(profile, {}).get("ball", [])}
+    cap = cv2.VideoCapture(str(video))
+    if not cap.isOpened():
+        cap.release()
+        raise SystemExit(f"Không mở được video nguồn: {video}")
+    n = int(report["decoded_frames"])
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.
+    window = "Ball diagnostics"
+    paused = False
+    idx, loaded = 0, -1
+    frame = None
+    print("Xem trực tiếp: Space tạm dừng/chạy; A/D lùi/tiến 1 frame; Q/ESC thoát.", flush=True)
+    try:
+        cv2.namedWindow(window, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(window, 1200, 650)
+        while 0 <= idx < n:
+            if idx != loaded:
+                if idx != loaded + 1:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                loaded = idx
+
+            def overlay(kind):
+                vis = frame.copy()
+                if kind == "raw":
+                    for x, y, conf in raw.get(idx, []):
+                        cv2.circle(vis, (round(x), round(y)), 8, (0, 255, 0), 2)
+                        cv2.putText(vis, f"{conf:.2f}", (round(x)+9, round(y)),
+                                    cv2.FONT_HERSHEY_SIMPLEX, .5, (0, 255, 0), 1)
+                    label = "Raw YOLO"
+                else:
+                    p = track.get(idx)
+                    if p:
+                        color = (0, 255, 0) if p["state"] == "det" else (0, 255, 255)
+                        cv2.circle(vis, (round(p["x"]), round(p["y"])), 10, color, 2)
+                    label = profile
+                cv2.putText(vis, f"{label} | {idx+1}/{n}",
+                            (16, 32), cv2.FONT_HERSHEY_SIMPLEX, .75,
+                            (255, 255, 255), 2)
+                return vis
+
+            vis = cv2.hconcat([overlay("raw"), overlay("tracking")]) if mode == "compare" else overlay(mode)
+            cv2.imshow(window, vis)
+            key = cv2.waitKey(40 if paused else max(1, round(1000 / fps))) & 0xff
+            if key in (27, ord("q"), ord("Q")):
+                break
+            if cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
+                break
+            if key == ord(" "):
+                paused = not paused
+            elif key in (ord("a"), ord("A")):
+                paused = True
+                idx = max(0, idx-1)
+            elif key in (ord("d"), ord("D")):
+                paused = True
+                idx = min(n-1, idx+1)
+            elif not paused:
+                idx += 1
+    finally:
+        cap.release()
+        cv2.destroyAllWindows()
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--video",required=True)
+    p.add_argument("--video", help="Source video (optional when using --report)")
+    p.add_argument("--report", help="Open an existing diagnostics.json without inference")
+    p.add_argument("--view", choices=["raw","tracking","compare"], help="Play overlays directly, without writing video")
+    p.add_argument("--profile", default="unfiltered", help="Pipeline profile to display")
+    p.add_argument("--save-video", action="store_true", help="Opt in to exporting raw_yolo.mp4 (off by default)")
     p.add_argument("--model",default="models/ball_best.pt")
     p.add_argument("--camera",choices=["auto","side","top"],default="auto")
     p.add_argument("--device")
@@ -21,6 +96,14 @@ def main():
     p.add_argument("--compare-filters",action="store_true")
     p.add_argument("--with-pose",action="store_true")
     a=p.parse_args()
+    if a.report:
+        if a.save_video:
+            p.error("--save-video is only available during a new diagnostic run")
+        report=json.loads(Path(a.report).read_text(encoding="utf-8"))
+        view_report(report, a.video or report["video"], a.view or "tracking", a.profile)
+        return
+    if not a.video:
+        p.error("--video is required unless --report is supplied")
     cfg=load_config();ac=cfg["analyze"];model=resolve(a.model)
     if not model.is_file():raise SystemExit(f"Không có weights {model}. Không dùng COCO thay thế.")
     out=Path(a.output);out.mkdir(parents=True,exist_ok=True)
@@ -36,13 +119,14 @@ def main():
             if not ok:break
             pts=d.model_candidates(frame);stats=dict(d.last_detection_stats)
             frames.append(dict(frame=len(frames),candidates=[list(map(float,q)) for q in pts],**stats))
-            if writer is None:
+            if a.save_video and writer is None:
                 h,w=frame.shape[:2];writer=cv2.VideoWriter(str(out/"raw_yolo.mp4"),cv2.VideoWriter_fourcc(*"mp4v"),fps,(w,h))
                 if not writer.isOpened():raise IOError("Không tạo được raw_yolo.mp4")
-            for x,y,c in pts:
-                cv2.circle(frame,(round(x),round(y)),8,(0,255,0),2)
-                cv2.putText(frame,f"{c:.2f}",(round(x)+9,round(y)),cv2.FONT_HERSHEY_SIMPLEX,.5,(0,255,0),1)
-            writer.write(frame)
+            if writer is not None:
+                for x,y,c in pts:
+                    cv2.circle(frame,(round(x),round(y)),8,(0,255,0),2)
+                    cv2.putText(frame,f"{c:.2f}",(round(x)+9,round(y)),cv2.FONT_HERSHEY_SIMPLEX,.5,(0,255,0),1)
+                writer.write(frame)
     finally:
         cap.release()
         if writer is not None:writer.release()
@@ -66,5 +150,8 @@ def main():
         print(name,r["meta"]["contact_observations"],flush=True)
     (out/"diagnostics.json").write_text(json.dumps(report,indent=2,ensure_ascii=False,default=str),encoding="utf-8")
     print(f"Raw YOLO candidates in {report['raw_frames']}/{len(frames)} frames (not ground truth); {out}")
+
+    if a.view:
+        view_report(report, a.video, a.view, a.profile)
 
 if __name__=="__main__":main()
