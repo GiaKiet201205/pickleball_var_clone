@@ -2,7 +2,7 @@
 import bisect
 import cv2
 import numpy as np
-from .court import CourtHomography,COURT_W,COURT_L,NET_Y,line_call
+from .court import CourtHomography,COURT_W,COURT_L,NET_Y,NVZ_Y0,line_call
 from .court_detection import DetectedCourt,detect_court_from_lines,detect_top_court
 from .rally_rules import landing_rule
 from .ground_contact import ball_hidden_by_person
@@ -24,6 +24,8 @@ class NearCourtTracker:
         self.scope='full' if full_court or view in ('top','topdown') else 'near'
         self.stabilize=bool(stabilize and view=='side')
         self._samples=[]
+        self._pending_samples=[]
+        self.provisional=None
         self._anchor=None
         self._stable_corners=None
         self._geometry_epoch=0
@@ -36,18 +38,49 @@ class NearCourtTracker:
         self.last_good=None
         self.last_refresh=-self.interval
         self._samples=[]
+        self._pending_samples=[]
+        self.provisional=None
         self._anchor=None
         self._stable_corners=None
         self._geometry_epoch+=1
         self.stability_state='acquiring' if self.stabilize else 'legacy'
 
-    def _stabilize_detection(self, detected, frame):
+    def _anchor_paint_support(self, frame):
+        """Check the near painted lines locally, not an arbitrary new quadrilateral."""
+        if self._stable_corners is None:return False
+        scale=min(1.,800/frame.shape[1])
+        image=cv2.resize(frame,None,fx=scale,fy=scale) if scale<1 else frame
+        hsv=cv2.cvtColor(image,cv2.COLOR_BGR2HSV)
+        gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY)
+        contrast=cv2.morphologyEx(gray,cv2.MORPH_TOPHAT,np.ones((15,15),np.uint8))
+        paint=cv2.inRange(hsv,(0,0,130),(179,110,255))
+        paint[contrast<8]=0
+        paint=cv2.dilate(paint,np.ones((5,5),np.uint8))
+        model=DetectedCourt(self._stable_corners*scale,.65,{},4.)
+        H=model.projection()
+        segments=[([0,0],[COURT_W,0]),([0,NVZ_Y0],[COURT_W,NVZ_Y0]),
+                  ([0,0],[0,NVZ_Y0]),([COURT_W,0],[COURT_W,NVZ_Y0]),
+                  ([COURT_W/2,0],[COURT_W/2,NVZ_Y0])]
+        scores=[]
+        h,w=paint.shape
+        for a,b in segments:
+            ends=H.court_to_image([a,b])
+            if not np.isfinite(ends).all():return False
+            points=np.rint(np.linspace(*ends,100)).astype(int)
+            valid=(points[:,0]>=0)&(points[:,0]<w)&(points[:,1]>=0)&(points[:,1]<h)
+            if valid.mean()<.9:return False
+            q=points[valid]
+            scores.append(float(np.count_nonzero(paint[q[:,1],q[:,0]])/len(q)))
+        return min(scores[:2])>=.45 and sum(v>=.45 for v in scores[2:])>=2 and np.mean(scores)>=.50
+
+    def _stabilize_detection(self, detected, frame, f):
         # Pixel thresholds scale with resolution. Limit total movement relative
         # to the acquired reference; a persistent wrong line must not walk the
         # lock across the court. Intended for a fixed baseline camera.
         diag=float(np.hypot(*frame.shape[:2]))
+        self.provisional=None
+        self._pending_samples=[(k,p) for k,p in self._pending_samples if f-k<=6*self.interval]
         if detected is None or detected.supports.get('side_on'):
-            if self._anchor is None:self._samples=[]
             self.stability_state='missing'
             return None
         corners=np.asarray(detected.corners,np.float32)
@@ -55,19 +88,26 @@ class NearCourtTracker:
                 or not cv2.isContourConvex(corners) or abs(cv2.contourArea(corners))<.01*frame.shape[0]*frame.shape[1]):
             self.stability_state='rejected'
             self.rejected_updates+=1
-            if self._anchor is None:self._samples=[]
             return None
         def delta(a,b):
             return float(np.linalg.norm(a-b,axis=1).max())
         if self._anchor is None:
-            if self._samples and any(delta(corners,p)>.012*diag for p in self._samples):
-                self._samples=[]
-                self.rejected_updates+=1
-            self._samples.append(corners.copy())
-            if len(self._samples)<3:
+            self.provisional=detected
+            self._pending_samples.append((f,corners.copy()))
+            # Pick a mutually consistent cluster of three within a bounded
+            # window; a missed refresh no longer destroys earlier evidence.
+            points=[p for _,p in self._pending_samples]
+            from itertools import combinations
+            groups=[g for g in combinations(points,3) if
+                    all(delta(a,b)<=.015*diag for a,b in combinations(g,2))]
+            if not groups:
                 self.stability_state='acquiring'
                 return None
+            group=min(groups,key=lambda g:sum(delta(a,b) for a,b in combinations(g,2)))
+            self._samples=list(group)
             self._anchor=np.median(self._samples,axis=0).astype(np.float32)
+            self._pending_samples=[]
+            self.provisional=None
             self._stable_corners=self._anchor.copy()
         else:
             if delta(corners,self._anchor)>.020*diag or delta(corners,self._stable_corners)>.012*diag:
@@ -96,10 +136,25 @@ class NearCourtTracker:
             if detected is _UNSET:detected=(detect_top_court(frame) if self.view in ('top','topdown') else detect_court_from_lines(frame))
             previous=self.current
             if self.stabilize:
-                detected=self._stabilize_detection(detected,frame)
+                detected=self._stabilize_detection(detected,frame,f)
             self.current=None
             if detected is None and not cut and previous is not None and self.last_good is not None and f-self.last_good<=self.interval*1.5:
                 self.current=dict(previous,geometry_held=True)
+            if (detected is None and not cut and self.stabilize and self._stable_corners is not None
+                    and self.last_good is not None and f-self.last_good<=6*self.interval
+                    and self._anchor_paint_support(frame)):
+                # Locally supported reference can be displayed longer than a
+                # blind hold. It remains review-only for adjudication.
+                held=DetectedCourt(self._stable_corners.copy(),.65,{},8.)
+                H=held.projection()
+                self.current={'H':H.H.tolist(),'corners':held.corners.tolist(),
+                              'quality':held.quality,'scope':self.scope,'view':self.view,
+                              'orientation':'baseline','source':'automatic_white_lines',
+                              'uncertainty_m':max(.10,H.meta['uncertainty_m']),
+                              'fit_rms_cm':None,'geometry_stabilized':True,
+                              'geometry_epoch':self._geometry_epoch,'geometry_held':True,
+                              'paint_rechecked':True}
+                self.stability_state='paint_supported_hold'
             if detected is not None:
                 projection=detected.projection()
                 if self.manual is not None and not cut:
