@@ -3,7 +3,7 @@ import bisect
 import cv2
 import numpy as np
 from .court import CourtHomography,COURT_W,COURT_L,NET_Y,line_call
-from .court_detection import detect_court_from_lines,detect_top_court
+from .court_detection import DetectedCourt,detect_court_from_lines,detect_top_court
 from .rally_rules import landing_rule
 from .ground_contact import ball_hidden_by_person
 
@@ -12,7 +12,7 @@ _UNSET=object()
 
 
 class NearCourtTracker:
-    def __init__(self,fps,manual=None,view='side',full_court=False):
+    def __init__(self,fps,manual=None,view='side',full_court=False,stabilize=False):
         self.interval=max(5,round(fps*.5))
         self.manual=manual
         self.history={}
@@ -22,15 +22,81 @@ class NearCourtTracker:
         self.last_refresh=-self.interval
         self.view=view
         self.scope='full' if full_court or view in ('top','topdown') else 'near'
+        self.stabilize=bool(stabilize and view=='side')
+        self._samples=[]
+        self._anchor=None
+        self._stable_corners=None
+        self._geometry_epoch=0
+        self.stability_state='acquiring' if self.stabilize else 'legacy'
+        self.rejected_updates=0
+
+    def reset_geometry(self):
+        """Clear the lock at a scene/seek boundary, but retain historical snapshots."""
+        self.current=None
+        self.last_good=None
+        self.last_refresh=-self.interval
+        self._samples=[]
+        self._anchor=None
+        self._stable_corners=None
+        self._geometry_epoch+=1
+        self.stability_state='acquiring' if self.stabilize else 'legacy'
+
+    def _stabilize_detection(self, detected, frame):
+        # Pixel thresholds scale with resolution. Limit total movement relative
+        # to the acquired reference; a persistent wrong line must not walk the
+        # lock across the court. Intended for a fixed baseline camera.
+        diag=float(np.hypot(*frame.shape[:2]))
+        if detected is None or detected.supports.get('side_on'):
+            if self._anchor is None:self._samples=[]
+            self.stability_state='missing'
+            return None
+        corners=np.asarray(detected.corners,np.float32)
+        if (corners.shape!=(4,2) or not np.isfinite(corners).all()
+                or not cv2.isContourConvex(corners) or abs(cv2.contourArea(corners))<.01*frame.shape[0]*frame.shape[1]):
+            self.stability_state='rejected'
+            self.rejected_updates+=1
+            if self._anchor is None:self._samples=[]
+            return None
+        def delta(a,b):
+            return float(np.linalg.norm(a-b,axis=1).max())
+        if self._anchor is None:
+            if self._samples and any(delta(corners,p)>.012*diag for p in self._samples):
+                self._samples=[]
+                self.rejected_updates+=1
+            self._samples.append(corners.copy())
+            if len(self._samples)<3:
+                self.stability_state='acquiring'
+                return None
+            self._anchor=np.median(self._samples,axis=0).astype(np.float32)
+            self._stable_corners=self._anchor.copy()
+        else:
+            if delta(corners,self._anchor)>.020*diag or delta(corners,self._stable_corners)>.012*diag:
+                self.stability_state='rejected'
+                self.rejected_updates+=1
+                return None
+            self._samples=(self._samples+[corners.copy()])[-5:]
+            median=np.median(self._samples,axis=0).astype(np.float32)
+            if delta(median,self._stable_corners)>.0025*diag:
+                self._stable_corners=(.75*self._stable_corners+.25*median).astype(np.float32)
+        self.stability_state='locked'
+        spread=max(delta(p,self._stable_corners) for p in self._samples)
+        residual=delta(corners,self._stable_corners)
+        return DetectedCourt(self._stable_corners.copy(),detected.quality,dict(detected.supports),
+                             max(float(detected.pixel_uncertainty),spread,residual))
 
     def update(self,f,frame,detected=_UNSET):
         small=cv2.cvtColor(cv2.resize(frame,(64,36)),cv2.COLOR_BGR2GRAY)
         cut=self.previous is not None and np.abs(small.astype(float)-self.previous).mean()>25
         self.previous=small.astype(float)
         changed=False
+        if cut and self.stabilize:
+            self.reset_geometry()
+            self.manual=None
         if cut or f-self.last_refresh>=self.interval:
             if detected is _UNSET:detected=(detect_top_court(frame) if self.view in ('top','topdown') else detect_court_from_lines(frame))
             previous=self.current
+            if self.stabilize:
+                detected=self._stabilize_detection(detected,frame)
             self.current=None
             if detected is None and not cut and previous is not None and self.last_good is not None and f-self.last_good<=self.interval*1.5:
                 self.current=dict(previous,geometry_held=True)
@@ -47,6 +113,8 @@ class NearCourtTracker:
                               'source':'automatic_white_lines' if automatic else 'confirmed_calibration',
                               'uncertainty_m':max(projection.meta.get('uncertainty_m',.02),detected.projection().meta['uncertainty_m']),
                               'fit_rms_cm':projection.meta.get('rms_cm')}
+                if self.stabilize:
+                    self.current.update(geometry_stabilized=True,geometry_epoch=self._geometry_epoch)
             if cut:
                 self.manual=None
                 if self.current is None:self.last_good=None
@@ -57,7 +125,8 @@ class NearCourtTracker:
 
     def status(self):
         name='toàn sân' if self.scope=='full' else 'nửa sân gần camera'
-        return {'ready':self.current is not None,'scope':self.scope,
+        return {'ready':self.current is not None and not (self.stabilize and self.current.get('geometry_held')),'scope':self.scope,
+                'stability':self.stability_state,'rejected_updates':self.rejected_updates,
                 'source':self.current['source'] if self.current else None,
                 'message':(f'Đã đọc {name}; tự động phân tích điểm nảy và IN/OUT' if self.current else f'Chưa xác định rõ đường biên {name}')}
 
@@ -122,13 +191,18 @@ def apply_near_half_calls(events,players,projections,fps,cfg,automatic=False):
         if snapshot is None or not item.get('image_xy'):
             item.update(line_call_status='court_unavailable',needs_review=True)
             calls.append(item);continue
+        if snapshot.get('geometry_stabilized') and snapshot.get('geometry_held'):
+            item.update(line_call_status='camera_geometry_held',needs_review=True)
+            calls.append(item);continue
         # A moving camera cannot use the previous half-second's court plane
         # unchanged at a disputed landing. Interpolate matched painted corners
         # only across fresh, consistent observations; refuse abrupt changes.
         if index+1<len(keys) and keys[index]<f<keys[index+1]:
             following=snapshots[keys[index+1]]
             if following and snapshot.get('corners') and following.get('corners') and keys[index+1]-keys[index]<=fps:
-                if snapshot.get('orientation')!=following.get('orientation'):
+                if (snapshot.get('orientation')!=following.get('orientation')
+                        or (snapshot.get('geometry_stabilized') and
+                            (following.get('geometry_held') or snapshot.get('geometry_epoch')!=following.get('geometry_epoch')))):
                     item.update(line_call_status='camera_geometry_unstable',needs_review=True)
                     calls.append(item);continue
                 a=np.asarray(snapshot['corners'],np.float32);b=np.asarray(following['corners'],np.float32)
