@@ -199,10 +199,14 @@ class Kalman2D:
 class BallTracker:
     """Gọi update(frame_idx, detections) cho từng frame. detections = [(cx, cy, conf), ...]."""
 
-    def __init__(self, gate_px=80, max_missed=10, static_thresh=25, q=4.0, r=2.0, cell=8, gate_reference_px=1280, prefer_motion_on_acquire=False, **_):
+    def __init__(self, gate_px=80, max_missed=10, static_thresh=25, q=4.0, r=2.0, cell=8, gate_reference_px=1280, prefer_motion_on_acquire=False, acquire_confirm=0, min_candidate_conf=0., **_):
         self.gate_px, self.max_missed, self.static_thresh = gate_px, max_missed, static_thresh
         self.base_gate_px=float(gate_px);self.gate_reference_px=max(1.,float(gate_reference_px))
         self.prefer_motion_on_acquire=prefer_motion_on_acquire
+        self.acquire_confirm=int(acquire_confirm)
+        self.min_candidate_conf=float(min_candidate_conf)
+        if self.acquire_confirm not in (0, 2, 3) or not 0 <= self.min_candidate_conf <= 1:
+            raise ValueError('Invalid experimental acquisition settings')
         self._pending=[];self._pending_frame=None
         self._court_hint=None
         self.q, self.r, self.cell = q, r, cell
@@ -220,8 +224,50 @@ class BallTracker:
     def set_court_hint(self,corners):
         self._court_hint=np.asarray(corners,dtype=np.float32) if corners is not None else None
 
+    def _start_confirmed_candidate(self, f, dets):
+        """Opt-in moving tracklet acquisition, including singleton detections."""
+        if self._pending_frame != f - 1:
+            self._pending = []
+        self._pending_frame = f
+        scale = self.gate_px / max(1.0, self.base_gate_px)
+        new = []
+        for d in dets:
+            best, best_score = (d,), -math.inf
+            for path in self._pending:
+                prev = path[-1]
+                dx, dy = d[0]-prev[0], d[1]-prev[1]
+                speed = math.hypot(dx, dy)
+                if not 1.5*scale <= speed <= 2.0*self.gate_px:
+                    continue
+                turn = 0.0
+                if len(path) >= 2:
+                    vx = prev[0]-path[-2][0]
+                    vy = prev[1]-path[-2][1]
+                    residual = math.hypot(dx-vx, dy-vy)
+                    if residual > max(12.0*scale, 1.5*math.hypot(vx, vy)):
+                        continue
+                    turn = residual / max(12.0*scale, speed+math.hypot(vx, vy))
+                trial = (path + (d,))[-self.acquire_confirm:]
+                quality = sum(p[2] for p in trial)/len(trial) - .25*turn
+                if (len(trial), quality) > (len(best), best_score):
+                    best, best_score = trial, quality
+            new.append(best)
+        self._pending = new
+        confirmed = [p for p in new if len(p) >= self.acquire_confirm]
+        if not confirmed:
+            return None
+        def score(path):
+            speed = math.hypot(path[-1][0]-path[-2][0], path[-1][1]-path[-2][1])
+            return sum(p[2] for p in path)/len(path) + .1*min(1., speed/(15*scale))
+        chosen = max(confirmed, key=score)
+        result = self._start(f, chosen[-1])
+        self.kf.s[2:] = [chosen[-1][0]-chosen[-2][0], chosen[-1][1]-chosen[-2][1]]
+        return result
+
     def _start_candidate(self,f,dets):
         if not dets:return None
+        if self.acquire_confirm:
+            return self._start_confirmed_candidate(f,dets)
         if not self.prefer_motion_on_acquire or len(dets)==1:
             return self._start(f,max(dets,key=lambda d:d[2]))
         # When several objects compete, look for motion in consecutive frames.
@@ -247,6 +293,8 @@ class BallTracker:
         return self._static[k] > self.static_thresh
 
     def update(self, f: int, dets, dt=1.):
+        if self.min_candidate_conf:
+            dets=[d for d in dets if d[2] >= self.min_candidate_conf]
         # Count consecutive occupied frames, not all historical visits. Revisits
         # to a serve/contact position must not permanently blacklist the ball.
         cells = {(int(x // self.cell), int(y // self.cell)) for x, y, _ in dets}
