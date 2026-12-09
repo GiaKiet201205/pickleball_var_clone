@@ -288,7 +288,7 @@ function VideoWithOverlay({ source, annotations = [], mediaRef, controls = true,
 function App() {
   const [clientId]=useState(analysisClientId);
   const [file, setFile] = useState(null);
-  const [camera, setCamera] = useState("auto");
+  const camera = "side";
   const [mode, setMode] = useState("doubles");
   const [jobId, setJobId] = useState(null);
   const [cameraStream,setCameraStream]=useState(null);
@@ -503,11 +503,7 @@ function App() {
       <section className="upload-toolbar">
         <label className="camera-select">
           <span>Camera phân tích</span>
-          <select value={camera} onChange={(event) => setCamera(event.target.value)} disabled={isWatching}>
-            <option value="auto">Tự nhận góc quay</option>
-            <option value="side">Góc thường · Side</option>
-            <option value="top">Góc trên cao · Top</option>
-          </select>
+          <select value={camera} disabled><option value="side">Góc thường · Side</option></select>
         </label>
         {(file || cameraStream) && <button type="button" className="text-button" disabled={isProcessing} onClick={startNewSession}>{cameraStream ? 'Bắt đầu phiên mới' : 'Phân tích lại'}</button>}
         <div className="mode-selector" role="group" aria-label="Chế độ thi đấu">

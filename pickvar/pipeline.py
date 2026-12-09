@@ -98,7 +98,13 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     if device == 'cpu' or not torch.cuda.is_available():
         torch.set_num_threads(max(1, int(acfg.get('cpu_threads', 4))))
     requested_cam=cam
-    if video.is_file() and (cam=='auto' or acfg.get('auto_camera_view',True)):
+    if set(cfg["cameras"]) == {"side"}:
+        if cam not in ("side", "auto"):
+            raise ValueError("Only the Side camera is supported.")
+        cam = "side"
+        view_selection = {"requested": requested_cam, "effective": cam,
+                          "corrected": requested_cam != cam, "evidence": "side_only"}
+    elif video.is_file() and (cam=='auto' or acfg.get('auto_camera_view',True)):
         cam,view_selection=resolve_camera(video,cam)
     else:
         cam=cam if cam in cfg['cameras'] else 'side'

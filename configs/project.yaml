@@ -4,9 +4,6 @@
 # ============================================================
 
 cameras:
-  top:                       # camera trên cao quay xuống
-    view: topdown
-    description: "Camera trên cao quay xuống - dùng để lấy VỊ TRÍ bóng/người trên sân"
   side:                      # camera góc thường
     view: side
     description: "Camera góc thường (bên hông / sau baseline) - dùng để bắt THỜI ĐIỂM bóng chạm đất"
@@ -56,7 +53,7 @@ analyze:
   reuse_identical_frames: true # Tái dùng model khi ảnh giống hệt từng pixel; vẫn giữ đủ timestamp/khung
   side_court_scope: near     # Side chỉ nửa sân gần; Top luôn toàn sân
   side_primary_view_only: true # Chỉ góc toàn cảnh chính từ cuối sân; bỏ cận cảnh/camera ngang lưới
-  auto_camera_view: true     # Correct camera choice only with consistent court geometry from several frames
+  auto_camera_view: false     # Correct camera choice only with consistent court geometry from several frames
   verify_ground_contacts: true # Never promote a 2D turn alone to a ground-contact decision
   automatic_near_court: true # Side: đọc vạch sân, chỉ xét bóng chạm đất ở nửa sân gần camera
   device: ""                # tự chọn GPU nếu CUDA dùng được; "cpu" để ép CPU

@@ -56,6 +56,10 @@ def decode_frame_packet(packet):
 
 class FrameStreamAnalyzer:
     def __init__(self,cfg,camera,mode,summary_factory,label_assigner,models_factory=None):
+        if set(cfg.get("cameras", {})) == {"side"}:
+            if camera not in ("side", "auto"):
+                raise ValueError("Only the Side camera is supported.")
+            camera = "side"
         self.cfg=copy.deepcopy(cfg);self.camera_request=camera;self.camera=None;self.mode=mode
         self.cfg['analyze'].setdefault('player',{})['player_count']=2 if mode=='singles' else 4
         self.summary_factory=summary_factory;self.label_assigner=label_assigner;self.models_factory=models_factory

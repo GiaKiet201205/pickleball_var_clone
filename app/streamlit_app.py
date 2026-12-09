@@ -164,53 +164,41 @@ with tabs[4]:
 with tabs[5]:
     NONE = "(không dùng)"
     side_v = st.selectbox("Video camera SIDE", [NONE] + [v.name for v in list_videos(path_of(cfg, "videos") / "side")]) if "side" in CAMS else NONE
-    top_v = st.selectbox("Video camera TOP", [NONE] + [v.name for v in list_videos(path_of(cfg, "videos") / "top")]) if "top" in CAMS else NONE
-    c1, c2, c3 = st.columns(3)
+    c1, c3 = st.columns(2)
     name = c1.text_input("Tên lần phân tích", "tran1")
-    offset = c2.number_input("Độ lệch đồng bộ (giây): top = side + offset", -30.0, 30.0, 0.0, 0.01)
     maxf = c3.number_input("Chỉ chạy N frame đầu (0 = hết video)", 0, 10 ** 7, 0)
     c4, c5 = st.columns(2)
     use_pose = c4.checkbox("Nhận diện khung xương (kiểm tra chân/Kitchen)", True)
     save_vid = c5.checkbox("Xuất video có overlay", False)
     reuse_calibration = st.checkbox("Dùng hiệu chuẩn sân đã lưu cho đúng camera này", False)
     if st.button("▶ Chạy phân tích", type="primary"):
-        cmd = [PY, "scripts/07_analyze_video.py", "--name", name, "--offset", str(offset), "--max-frames", str(int(maxf)), "--sqlite"]
+        cmd = [PY, "scripts/07_analyze_video.py", "--name", name, "--max-frames", str(int(maxf)), "--sqlite"]
         if side_v != NONE:
             cmd += ["--side", str(path_of(cfg, "videos") / "side" / side_v)]
-        if top_v != NONE:
-            cmd += ["--top", str(path_of(cfg, "videos") / "top" / top_v)]
         if not use_pose:
             cmd.append("--no-pose")
         if save_vid:
             cmd.append("--save-video")
         if reuse_calibration:
             cmd.append('--reuse-calibration')
-        if side_v == NONE and top_v == NONE:
+        if side_v == NONE:
             st.error("Chọn ít nhất 1 video.")
         else:
             out_dir = path_of(cfg, "outputs")
-            for cam_name in ("side", "top"):
+            for cam_name in ("side",):
                 p = out_dir / f"_live_{cam_name}.jpg"
                 if p.exists():
                     p.unlink()
 
-            col_s, col_t = st.columns(2)
-            slot_side = col_s.empty()
-            slot_top = col_t.empty()
+            slot_side = st.empty()
             status_box = st.empty()
 
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             while proc.poll() is None:
                 p_side = out_dir / "_live_side.jpg"
-                p_top = out_dir / "_live_top.jpg"
                 if p_side.exists():
                     try:
                         slot_side.image(str(p_side), caption="Camera SIDE (đang quét)")
-                    except Exception:
-                        pass
-                if p_top.exists():
-                    try:
-                        slot_top.image(str(p_top), caption="Camera TOP (đang quét)")
                     except Exception:
                         pass
                 time.sleep(0.25)

@@ -682,7 +682,7 @@ async def upload_video(
     client_sequence: int = 0,
 ) -> dict:
     cfg = load_config()
-    if camera not in (*cfg["cameras"],'auto'):
+    if camera not in ('side', 'auto'):
         raise HTTPException(status_code=422, detail=f"Camera không hợp lệ: {camera}")
     if mode not in ("singles", "doubles"):
         raise HTTPException(status_code=422, detail=f"Chế độ thi đấu không hợp lệ: {mode}")
@@ -873,8 +873,8 @@ async def live_frames(websocket: WebSocket):
     await websocket.accept()
     try:
         init=await websocket.receive_json()
-        camera=init.get('camera','auto');mode=init.get('mode','doubles')
-        if camera not in ('auto','side','top') or mode not in ('singles','doubles'):
+        camera=init.get('camera','side');mode=init.get('mode','doubles')
+        if camera not in ('auto','side') or mode not in ('singles','doubles'):
             await websocket.send_json(dict(type='error',message='Góc quay/chế độ không hợp lệ.'))
             await websocket.close(code=1008);return
         def labels(people,shape,mode,previous,active):
