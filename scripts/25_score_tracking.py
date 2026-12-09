@@ -10,14 +10,38 @@ import re
 from pathlib import Path
 
 
-def evaluate(report, profile, labels, stem, margin):
+def limit_interpolation(points, max_gap):
+    """Post-filter complete contiguous interpolated runs without changing detections."""
+    if max_gap is None:
+        return points
+    points = sorted(points, key=lambda p: int(p["f"]))
+    result = []
+    i = 0
+    while i < len(points):
+        p = points[i]
+        if p["state"] != "interp":
+            result.append(p)
+            i += 1
+            continue
+        j = i + 1
+        while (j < len(points) and points[j]["state"] == "interp"
+               and points[j].get("seg") == p.get("seg")
+               and int(points[j]["f"]) == int(points[j-1]["f"]) + 1):
+            j += 1
+        if j-i <= max_gap:
+            result.extend(points[i:j])
+        i = j
+    return result
+
+
+def evaluate(report, profile, labels, stem, margin, max_gap=None):
     run = report["pipeline"][profile]
     meta = run["meta"]
     width, height = int(meta["width"]), int(meta["height"])
     if min(width, height) <= 0:
         raise ValueError("Invalid report dimensions")
     raw = {int(p["frame"]): p["candidates"] for p in report["per_frame"]}
-    track = {int(p["f"]): p for p in run["ball"]}
+    track = {int(p["f"]): p for p in limit_interpolation(run["ball"], max_gap)}
     first = int(meta.get("first_frame", 0))
     end = first + int(meta["n_frames_processed"])
     pattern = re.compile(re.escape(stem) + r"_(\d{6})\.txt$")
@@ -87,7 +111,11 @@ def main():
     p.add_argument("--stem", help="Override sanitized source video stem")
     p.add_argument("--margin", type=float, default=3.0,
                    help="Extra pixel tolerance around manual box (default 3)")
+    p.add_argument("--sweep-interp", nargs="+", type=int,
+                   help="Compare cached interpolation run limits (0 = measured only)")
     a = p.parse_args()
+    if a.sweep_interp is not None and any(n < 0 for n in a.sweep_interp):
+        p.error("Interpolation limits must be nonnegative")
     if not math.isfinite(a.margin) or a.margin < 0:
         p.error("--margin must be finite and nonnegative")
     print(f"Center match: inside reviewed YOLO box + {a.margin:g}px margin")
@@ -108,7 +136,18 @@ def main():
         print(f"Tracking wrong points: det={c['track_wrong_det']}, interp={c['track_wrong_interp']}")
         print(f"Tracking point precision: {ratio(c['track_correct'],n_pred)}")
         print(f"Tracking point recall: {ratio(c['track_correct'],c['positive'])}")
-    print("\nSparse labels only; results do not establish bounce or IN/OUT accuracy.")
+        if a.sweep_interp is not None:
+            print("\\nCached interpolation post-filter (no tracker rerun):")
+            print("gap     correct  wrong  missing   P       R       F1")
+            for limit in [None] + list(dict.fromkeys(a.sweep_interp)):
+                v = evaluate(report, a.profile, a.labels, stem, a.margin, limit)
+                tp = v["track_correct"]
+                fp = v["track_wrong_positive"] + v["track_false_negative_frame"]
+                fn = v["positive"] - tp
+                label = "all" if limit is None else str(limit)
+                print(f"{label:7} {tp:7} {fp:6} {v['track_missing']:8}   "
+                      f"{ratio(tp,tp+fp):7} {ratio(tp,tp+fn):7} {ratio(2*tp,2*tp+fp+fn)}")
+    print("\\nSparse labels only; results do not establish bounce or IN/OUT accuracy.")
 
 
 if __name__ == "__main__":
