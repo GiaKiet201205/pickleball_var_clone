@@ -98,7 +98,7 @@ analyze:
     gate_px: 80              # bán kính tại ảnh có cạnh dài 1280 px
     gate_reference_px: 1280
     prefer_motion_on_acquire: true # tránh lấy ngay điểm conf cao khi nhiều ứng viên
-    max_missed: 10           # mất bóng quá N frame thì bỏ track
+    max_missed: 4            # V4: rời track sớm khi mất bóng
     static_thresh: 25        # vị trí xuất hiện >N lần = vật đứng yên (logo, giày...) -> loại
     q: 4.0                   # nhiễu quá trình (tăng nếu bóng đổi hướng gắt)
     r: 2.0                   # nhiễu đo (pixel)
@@ -106,7 +106,7 @@ analyze:
     acquire_min_conf: 0.10   # ngưỡng khởi tạo track
     min_candidate_conf: 0.05 # ngưỡng duy trì track
     max_interp: 2            # ưu tiên hạn chế nội suy sai; không phải bằng chứng chạm sân
-    min_seg_len: 4           # đoạn track ngắn hơn N frame coi là nhiễu
+    min_seg_len: 2           # V4: giữ đoạn đo ngắn; chưa xác nhận điểm chạm sân
   events:
     bounce_win: 3
     bounce_min_vy: 1.5       # px/frame - vận tốc rơi tối thiểu để tính là bóng nảy (camera side)
