@@ -99,7 +99,13 @@ def main():
     p.add_argument("--tracker-min-conf",type=float,help="Experimental candidate confidence floor inside tracker only")
     p.add_argument("--acquire-min-conf",type=float,help="Additional confidence floor when acquiring a new ball track")
     p.add_argument("--max-interp",type=int,help="Maximum missing frames filled by final track interpolation (0 disables it)")
+    p.add_argument("--max-missed",type=int,help="Experimental tracker loss timeout in frames")
+    p.add_argument("--min-seg-len",type=int,help="Experimental minimum final contiguous track length")
     a=p.parse_args()
+    if a.max_missed is not None and a.max_missed < 0:
+        p.error("--max-missed must be nonnegative")
+    if a.min_seg_len is not None and a.min_seg_len < 1:
+        p.error("--min-seg-len must be positive")
     if a.max_interp is not None and a.max_interp < 0:
         p.error("--max-interp must be nonnegative")
     if a.tracker_min_conf is not None and not 0 <= a.tracker_min_conf <= 1:
@@ -123,6 +129,10 @@ def main():
         ac["tracker"]["acquire_min_conf"]=a.acquire_min_conf
     if a.max_interp is not None:
         ac["tracker"]["max_interp"]=a.max_interp
+    if a.max_missed is not None:
+        ac["tracker"]["max_missed"]=a.max_missed
+    if a.min_seg_len is not None:
+        ac["tracker"]["min_seg_len"]=a.min_seg_len
     if not model.is_file():raise SystemExit(f"Không có weights {model}. Không dùng COCO thay thế.")
     out=Path(a.output);out.mkdir(parents=True,exist_ok=True)
     d=BallDetector(model,ac["ball_imgsz"],ac["ball_conf"],a.device)
