@@ -92,7 +92,7 @@ class FrameStreamAnalyzer:
             self.models[0].side_recovery=SideBallRecovery()
         self.tracker=BallTracker(**acfg['tracker'])
         self.primary=PrimaryViewGate(self.sample_fps,self.view) if camera=='side' and acfg.get('side_primary_view_only',True) else None
-        self.near=NearCourtTracker(self.sample_fps,view=self.view,full_court=camera=='top' or acfg.get('side_court_scope','near')=='full')
+        self.near=NearCourtTracker(self.sample_fps,view=self.view,full_court=camera=='top' or acfg.get('side_court_scope','near')=='full',stabilize=acfg.get('side_court_stabilize',False))
 
     def _reset_temporal(self):
         if self.identity:self.identity.reset_motion()
@@ -102,7 +102,8 @@ class FrameStreamAnalyzer:
         if self.models:
             self.tracker.kf=None;self.tracker.last_measurement=None;self.tracker._static.clear();self.tracker._pending=[];self.tracker._pending_frame=None
             pose=self.models[1];pose.tracker.tracks.clear();pose.tracker.previous_gray=None
-            self.near.current=None;self.near.last_refresh=-self.near.interval
+            self.near.reset_geometry()
+            self.near.previous=None
         # Keep committed match totals; future evidence cannot bridge a seek.
         self.summary.provisional_events=[]
 
@@ -161,12 +162,13 @@ class FrameStreamAnalyzer:
             self.tracker.kf=None;self.tracker.last_measurement=None;self.tracker._static.clear();self.tracker._pending=[];self.tracker._pending_frame=None
             self.models[1].tracker.tracks.clear();self.models[1].tracker.previous_gray=None
             self.models[1]._scene_initialized=False;self.models[1].scene=None
-            self.near.current=None;self.near.last_refresh=-self.near.interval
+            self.near.reset_geometry()
         accepted=self.camera is not None
         if self.primary is not None:
-            self.primary.fps=self.sample_fps;self.primary.interval=max(1,round(self.sample_fps*.5))
+            self.primary.fps=self.sample_fps;self.primary.interval=max(1,round(self.sample_fps*(.25 if self.near.stabilize else .5)))
             accepted=self.primary.update(f,frame)
             if self.primary.changed:
+                self.near.reset_geometry()
                 self.tracker.kf=None;self.tracker.last_measurement=None;self.tracker._static.clear();self.tracker._pending=[];self.tracker._pending_frame=None
                 self.models[1].tracker.tracks.clear();self.models[1].tracker.previous_gray=None
         # Sparse observations cannot be joined into a fictitious impact.
@@ -176,7 +178,7 @@ class FrameStreamAnalyzer:
         point=None;persons=[];current_labels={}
         if accepted:
             detector,pose=self.models[:2]
-            self.near.interval=max(1,round(self.sample_fps*.5))
+            self.near.interval=self.primary.interval if self.near.stabilize and self.primary is not None else max(1,round(self.sample_fps*.5))
             if self.primary is not None and self.primary.last_check==f:
                 snapshot,_=self.near.update(f,frame,detected=self.primary.detected)
             else:snapshot,_=self.near.update(f,frame)

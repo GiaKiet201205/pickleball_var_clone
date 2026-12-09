@@ -55,6 +55,7 @@ analyze:
   side_primary_view_only: true # Chỉ góc toàn cảnh chính từ cuối sân; bỏ cận cảnh/camera ngang lưới
   auto_camera_view: false     # Side-only: không tự chuyển góc quay
   verify_ground_contacts: true # Never promote a 2D turn alone to a ground-contact decision
+  side_court_stabilize: true # Camera co dinh: khoa hinh hoc san, bo cap nhat nhay; held = review only
   automatic_near_court: true # Side: đọc vạch sân, chỉ xét bóng chạm đất ở nửa sân gần camera
   device: ""                # tự chọn GPU nếu CUDA dùng được; "cpu" để ép CPU
   cpu_threads: 4            # tránh quá nhiều luồng CPU tranh tài nguyên

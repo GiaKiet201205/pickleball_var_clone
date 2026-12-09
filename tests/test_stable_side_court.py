@@ -40,6 +40,14 @@ class StableSideCourtTests(unittest.TestCase):
         self.assertEqual(self.tracker.rejected_updates,2)
         self.assertIsNotNone(self.update(90,0))
 
+    def test_missing_refresh_does_not_erase_acquisition(self):
+        self.assertIsNone(self.update(0,0))
+        self.assertIsNone(self.tracker.update(15,self.frame,detected=None)[0])
+        self.assertIsNone(self.update(30,1))
+        projection=self.update(45,-1)
+        self.assertIsNotNone(projection)
+        np.testing.assert_allclose(projection['corners'],self.corners)
+
     def test_cut_requires_new_lock(self):
         previous=self.lock()
         self.tracker.reset_geometry()

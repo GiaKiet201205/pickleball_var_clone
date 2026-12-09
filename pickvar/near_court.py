@@ -79,7 +79,7 @@ class NearCourtTracker:
         # lock across the court. Intended for a fixed baseline camera.
         diag=float(np.hypot(*frame.shape[:2]))
         self.provisional=None
-        self._pending_samples=[(k,p) for k,p in self._pending_samples if f-k<=6*self.interval]
+        self._pending_samples=[(k,p) for k,p in self._pending_samples if f-k<=6*self.interval][-12:]
         if detected is None or detected.supports.get('side_on'):
             self.stability_state='missing'
             return None
@@ -183,7 +183,8 @@ class NearCourtTracker:
         return {'ready':self.current is not None and not (self.stabilize and self.current.get('geometry_held')),'scope':self.scope,
                 'stability':self.stability_state,'rejected_updates':self.rejected_updates,
                 'source':self.current['source'] if self.current else None,
-                'message':(f'Đã đọc {name}; tự động phân tích điểm nảy và IN/OUT' if self.current else f'Chưa xác định rõ đường biên {name}')}
+                'message':(f'Đang giữ hình học {name}; cần xem lại IN/OUT' if self.stabilize and self.current and self.current.get('geometry_held') else
+                           f'Đã đọc {name}; tự động phân tích điểm nảy và IN/OUT' if self.current else f'Chưa xác định rõ đường biên {name}')}
 
 
 def mark_side_net_contacts(events, ball, projections, fps):

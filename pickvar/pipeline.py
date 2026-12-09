@@ -178,7 +178,9 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     local_scene = 0
     frame_cache=ExactFrameCache() if acfg.get("reuse_identical_frames",True) else None
     cached_dets=[];pose_unique=None
-    near = NearCourtTracker(fps,H,view,full_court=(view!='side' or acfg.get('side_court_scope','near')=='full')) if acfg.get('automatic_near_court',True) else None
+    near = NearCourtTracker(fps,H,view,full_court=(view!='side' or acfg.get('side_court_scope','near')=='full'),stabilize=acfg.get('side_court_stabilize',False)) if acfg.get('automatic_near_court',True) else None
+    if near is not None and near.stabilize and primary is not None:
+        near.interval=primary.interval
     try:
         while f < n:
             check()
@@ -202,7 +204,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                     pose.scene=None;pose._scene_initialized=False;pose._live_external_scene=False
                 last_persons=[]
                 if near is not None:
-                    near.current=None;near.last_refresh=-near.interval
+                    near.reset_geometry()
             if not accepted:
                 skipped_frames+=1
                 info.update(ball_ground_observation=None,ball_motion_observation=None)
@@ -220,7 +222,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                     local_scene+=1
                     tracker.kf=None;tracker.last_measurement=None;tracker.missed=0
                     tracker._static.clear();tracker._pending=[];tracker._pending_frame=None
-                    if near is not None:near.current=None;near.last_refresh=-near.interval
+                    if near is not None:near.reset_geometry()
                     if frame_cache is not None:frame_cache.previous=None
                     detector.background=None;detector._static_regions=[]
                     if acfg.get("ball_side_recovery",False) and hasattr(detector,"side_recovery"):detector.side_recovery.previous=None
