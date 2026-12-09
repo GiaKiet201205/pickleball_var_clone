@@ -260,7 +260,8 @@ class BallTracker:
             return self._start_candidate(f,dets)
         px, py = self.kf.predict(dt)
         speed = float(np.linalg.norm(self.kf.s[2:]))
-        gate = (self.gate_px + 2 * speed) * max(1.,dt) * (1 + 0.5 * self.missed)
+        miss_factor = min(2.0, 1.0 + 0.5 * self.missed)
+        gate = (self.gate_px + 2 * speed) * max(1., dt) * miss_factor        
         best, best_cost = None, math.inf
         for (x, y, c) in dets:
             d = math.hypot(x - px, y - py)

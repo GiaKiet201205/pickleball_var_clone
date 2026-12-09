@@ -72,7 +72,7 @@ analyze:
   ball_tile_trigger_conf: 0.45
   ball_tile_overlap: 0.20
   ball_local_recovery: false # bật riêng để so sánh; tránh chồng nhiều bộ lọc khi debug
-  ball_conf: 0.15
+  ball_conf: 0.05
   ball_imgsz: 1536
   paddle_model: models/paddle_best.pt # segmentation, class paddle_face; trajectory fallback can work without visible faces
   paddle_imgsz: 1280

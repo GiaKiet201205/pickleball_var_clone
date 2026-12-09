@@ -1,0 +1,26 @@
+{
+  "train": {
+    "Amazing-Birdseye-view-endlessfun-pickleball-outdoorskills-sgYX7yCYUl8": {
+      "images": 95,
+      "positive": 87
+    },
+    "Ben-Johns-vs-Tyson-McGuffin---2021-US-Open-Men-s-Singles-GOLD-Highlights-fJJxoKbU4ic": {
+      "images": 1746,
+      "positive": 1628
+    },
+    "Drone-s-Eye-View-of-Pickleball-greatlob-hawaiipickleball-lJ5zIcvMdxI": {
+      "images": 84,
+      "positive": 67
+    },
+    "test": {
+      "images": 485,
+      "positive": 281
+    }
+  },
+  "val": {
+    "validation": {
+      "images": 197,
+      "positive": 168
+    }
+  }
+}

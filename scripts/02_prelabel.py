@@ -36,7 +36,7 @@ def main():
             for i in range(0, len(paths), bs):
                 yield from model.predict([str(p) for p in paths[i:i + bs]], **kw)
 
-        for p, r in zip(todo, tqdm(_batched_predict(todo, bs=8), total=len(todo))):
+        for p, r in zip(todo, tqdm(_batched_predict(todo, bs=1), total=len(todo))):
             lines = []
             for xywhn, c in zip(r.boxes.xywhn.tolist(), r.boxes.conf.tolist()):
                 lines.append("0 {:.6f} {:.6f} {:.6f} {:.6f} {:.4f}".format(*xywhn, c))
