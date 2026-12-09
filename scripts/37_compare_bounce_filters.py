@@ -61,6 +61,40 @@ def duplicate_sparse(e,base,raw,scale):
     return None
 
 
+def shadow_motion_check(event,track,scale,fps):
+    """A smooth measured flight weakens shadow-only contact evidence.
+
+    This is a conservative review flag, not a proof of airborne motion.
+    Missing measurements, mixed track segments, or inconsistent timing are
+    unknown; never substitute interpolated points for measurements.
+    """
+    f=event["frame"]
+    samples=[track.get(k) for k in range(f-1,f+4)]
+    if any(p is None or p.get("state")!="det" for p in samples):return "unknown",{}
+    if len({p.get("seg") for p in samples})!=1:return "unknown",{}
+    if event.get("image_xy") is None or math.dist(event["image_xy"],[samples[1]["x"],samples[1]["y"]])>8*scale:
+        return "unknown",{}
+    xy=np.asarray([[p["x"],p["y"]] for p in samples],float)
+    if all(p.get("t") is not None for p in samples):
+        dt=np.diff([p["t"] for p in samples])*fps
+        if not np.all(np.isfinite(dt)) or np.any(dt<.4) or np.any(dt>2.):return "unknown",{}
+    else:
+        dt=np.ones(4)
+    v=np.diff(xy,axis=0)/dt[:,None]
+    if not np.isfinite(v).all():return "unknown",{}
+    vin,vout=v[:2]
+    speed=float(max(np.linalg.norm(vin),np.linalg.norm(vout)))
+    if speed<2*scale:return "unknown",{}
+    impulse=float(np.linalg.norm(vout-vin))
+    tail=float(np.linalg.norm(np.mean(v[2:],axis=0)-vout))
+    smooth=(impulse<=max(1.5*scale,.20*speed)
+            and tail<=max(2.5*scale,.35*speed)
+            and float(np.dot(vin,vout))>0)
+    return ("weak_shadow" if smooth else "not_flagged"),dict(
+        vin=np.round(vin,2).tolist(),vout=np.round(vout,2).tolist(),
+        impulse=round(impulse,2),tail_change=round(tail,2))
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--report",type=Path,required=True)
@@ -135,6 +169,28 @@ def main():
         print("Vetoed:",[e["frame"] for e in combined if not keep(e)])
         show("Floor veto only",[e for e in combined if keep(e)])
         show("Floor veto + duplicate suppression",[e for e in without_dup if keep(e)])
+    # Last runoff variant is 5m. Compare a weak-shadow review flag in addition
+    # to the existing filters, without modifying the saved event report.
+    track={int(p["f"]):p for p in run["ball"]}
+    verified=[e for e in without_dup if keep(e)]
+    support=turns+extra+[e for e in base if e.get("source")!="shadow_convergence"]
+    shadow_events=[e for e in run["events"] if e.get("type")=="bounce"
+                   and e.get("source")=="shadow_convergence"
+                   and e.get("ground_contact") in ("estimated","confirmed")]
+    statuses={};print("\nShadow-only motion check (5 consecutive measured points):")
+    for e in shadow_events:
+        status,info=shadow_motion_check(e,track,scale,fps)
+        xy=e.get("image_xy")
+        corroborated=xy is not None and any(abs(q["frame"]-e["frame"])<=3
+            and q.get("image_xy") is not None and math.dist(xy,q["image_xy"])<=15*scale for q in support)
+        if status=="weak_shadow" and corroborated:status="corroborated"
+        statuses[id(e)]=status
+        if lo<=e["frame"]<=hi:print(" ",e["frame"],status,info)
+    from collections import Counter
+    print("Full report shadow flags (unreviewed, NOT accuracy):",dict(Counter(statuses.values())))
+    flagged=[e for e in verified if statuses.get(id(e))=="weak_shadow"]
+    print("Moved to review-only:",[e["frame"] for e in flagged])
+    show("Floor5m + duplicate + shadow review flag",[e for e in verified if statuses.get(id(e))!="weak_shadow"])
     print("Unknown geometry retained. Tuning interval only; floor extent is hypothetical, not measured.")
     print("No YOLO inference, training, video export or production changes.")
 
