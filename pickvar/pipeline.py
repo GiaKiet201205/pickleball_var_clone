@@ -173,6 +173,11 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     if v81_enabled and (view != "side" or not use_pose):
         cap.release()
         raise ValueError("Experimental Bounce V8.1 requires Side and pose enabled")
+    backfill_enabled=bool(acfg.get("track_backfill_experimental",False))
+    if backfill_enabled and not v81_enabled:
+        cap.release()
+        raise ValueError("Experimental track backfill requires Bounce V8.1 review-only mode")
+    backfill_times={}
     v81_raw, v81_court = {}, {}
     paint_enabled = bool(acfg.get("near_paint_experimental", False))
     if paint_enabled and (view != "side" or not v81_enabled or not acfg.get("automatic_near_court",True)):
@@ -322,6 +327,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
             timing['ball'] += time.perf_counter()-tick
             if v81_enabled:
                 v81_raw[f] = [tuple(map(float,d)) for d in dets]
+                if backfill_enabled:backfill_times[f]=info["frame_time"]
                 v81_court[f] = near.current if near is not None else None
             observations["candidate_frames"]+=int(bool(dets))
             o = tracker.update(f, dets)
@@ -370,6 +376,16 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     check()
 
     ball = finalize_track(raw, acfg["tracker"]["max_interp"], acfg["tracker"]["min_seg_len"])
+    backfill_result=None
+    if backfill_enabled:
+        from .track_backfill import propose_backfill,apply_backfill
+        tick=time.perf_counter()
+        proposals=propose_backfill(ball,v81_raw,analysis_spans,acfg["tracker"],info["width"],info["height"])
+        observations["v4_final_measured_frames"]=sum(p["state"]=="det" for p in ball)
+        ball,added=apply_backfill(ball,proposals,backfill_times)
+        observations["track_backfill_added"]=len(added)
+        backfill_result=dict(version="5-experimental",review_only=True,proposals=proposals,added=added)
+        timing["track_backfill"]+=time.perf_counter()-tick
     observations["final_measured_frames"]=sum(p["state"]=="det" for p in ball)
     observations["final_interpolated_frames"]=sum(p["state"]=="interp" for p in ball)
     observations["decoded_frames"]=f-start_frame
@@ -424,6 +440,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         "ball": ball, "players": players, "events": events,
         'court_projections':near.history if near is not None else {},
         **({'bounce_v81':v81_result} if v81_result is not None else {}),
+        **({'track_backfill':backfill_result} if backfill_result is not None else {}),
         **({'contact_proxy':contact_result} if contact_result is not None else {}),
         **({'near_paint':dict(version='1',review_only=True,reference='paint_center',snapshots=paint_history)} if paint_enabled else {}),
     }
