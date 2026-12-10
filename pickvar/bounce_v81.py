@@ -525,7 +525,7 @@ def _review_event(e,spans,fps,status,reason=None):
     return out
 
 
-def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,pose_model,device=None,check=None):
+def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,pose_model,device=None,check=None,gap_experimental=False):
     """Run exact-frame pose for candidate frames and preserve deferred items separately."""
     check=check or (lambda:None)
     scale=max(width,height)/1280.
@@ -541,7 +541,11 @@ def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,po
     merged=merge(combined,low_proposals(track,spans,scale,min_drop=.65),scale)
     recovered=merge(weak_recovery(raw,track,spans,scale),rejected_recovery(events,track,spans,scale),scale)
     refined=refine_impulses(events,track,spans,scale)
-    wanted={int(e["frame"]) for e in merged+recovered+refined}
+    gap_candidates=[]
+    if gap_experimental:
+        from .bounce_gap import gap_turns,weak_exit
+        gap_candidates=gap_turns(track,spans,scale)
+    wanted={int(e["frame"]) for e in merged+recovered+refined+gap_candidates}
     pose_cache={}
     if wanted:
         if pose_model is None:raise RuntimeError("V8.1 requires existing pose weights")
@@ -619,5 +623,35 @@ def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,po
         corroborated=any(b is not e and b.get("source")!="shadow_convergence" and close(e,b) for b in support+v8)
         if smooth is not None and not corroborated:defer(e,"sparse_smooth_shadow")
         else:out.append(_review_event(e,spans,fps,"retained"))
+    if gap_experimental:
+        baseline_frames=[e["frame"] for e in out]
+        baseline=list(out)
+        previous_deferred=list(deferred)
+        flags=[];kept=[];added=[];gap_deferred=[]
+        for e in baseline:
+            f=e["frame"]
+            flag=weak_exit(e,track,scale) if any(s["start"]<=f-3 and f+4<=s["end"] for s in spans) else None
+            if flag is None:kept.append(e);continue
+            flags.append(flag)
+            item=dict(e,proposal_status="deferred",review_reason=flag["reason"],weak_exit_evidence=flag)
+            deferred.append(item)
+        for e in gap_candidates:
+            if any(close(e,b) for b in baseline+kept):continue
+            reason=v5_flag(e) or player(e)
+            if reason is None and volley(e) is not None:reason="possible_volley"
+            if reason is None:
+                blocked=next((b for b in previous_deferred if close(e,b)),None)
+                if blocked is not None:reason="overlapping_v81_deferred:"+blocked.get("review_reason","unknown")
+            item=_review_event(e,spans,fps,"deferred" if reason else "retained",reason)
+            item["gap_evidence"]={k:e[k] for k in ("missing_interval","confidence","velocity_px_frame")}
+            if reason:deferred.append(item);gap_deferred.append(item["frame"])
+            else:kept.append(item);added.append(item["frame"])
+        out=sorted(kept,key=lambda e:e["frame"])
+        for e in out+deferred:
+            e.update(bounce_version="8.2",ground_evidence="experimental_v82",line_call_reason="experimental_v82")
+        return dict(version="8.2",retained=out,deferred=deferred,pose_frames=len(wanted),
+                    gap_audit=dict(v81_retained_frames=baseline_frames,added_frames=added,
+                                   weak_exit_flags=flags,gap_deferred_frames=gap_deferred),
+                    note="Experimental candidates only. No automatic IN/OUT.")
     return dict(version="8.1",retained=out,deferred=deferred,pose_frames=len(wanted),
                 note="All candidates require review. No automatic IN/OUT.")
