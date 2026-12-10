@@ -294,6 +294,7 @@ def main():
     p.add_argument("--reviews",required=True,nargs="+",type=Path)
     p.add_argument("--model",default=Path("yolo11s-pose.pt"),type=Path)
     p.add_argument("--device",default=None)
+    p.add_argument("--gap-audit",action="store_true",help="Compare experimental gap-turn recovery and weak-exit flags after V8.1")
     a=p.parse_args()
     if not a.model.is_file():raise SystemExit(f"Existing pose weights not found: {a.model}")
     report=json.loads(a.report.read_text())
@@ -479,6 +480,20 @@ def main():
             else:v81.append(e)
         print("V8.1 deferred shadow frames:",[e["frame"] for e in deferred81])
         show("V8.1 combined proposals (NOT confirmed)",v81)
+        if a.gap_audit:
+            gap=import_module("63_audit_gap_bounces")
+            def close(e,b):
+                return (abs(e["frame"]-b["frame"])<=3 and e.get("image_xy") is not None
+                        and b.get("image_xy") is not None and math.dist(e["image_xy"],b["image_xy"])<=15*scale)
+            additions=[e for e in gap.gap_turns(track,q["spans"],scale) if not any(close(e,b) for b in v81)]
+            flags=[f for e in v81 if (f:=gap.weak_exit(e,track,scale)) is not None]
+            removed={f["frame"] for f in flags}
+            combined82=sorted([e for e in v81 if e["frame"] not in removed]+additions,key=lambda e:e["frame"])
+            print("V8.2 gap additions:",additions)
+            print("V8.2 weak exit flags:",flags)
+            show("V8.2 add only (offline)",v81+additions)
+            show("V8.2 experimental (offline, no new pose validation)",combined82)
+
     print("\nAggregate (development data, NOT independent validation)")
     for name,(tp,fp,fn) in totals.items():
         precision=100*tp/max(1,tp+fp);recall=100*tp/max(1,tp+fn)
