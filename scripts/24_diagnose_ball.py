@@ -104,7 +104,10 @@ def main():
     p.add_argument("--bounce-v81",action="store_true",help="Experimental batch bounce proposals; all review-only")
     p.add_argument("--near-paint",action="store_true",help="Export experimental near paint geometry; requires --bounce-v81")
     p.add_argument("--contact-proxy",action="store_true",help="Export review-only bounding box bottom estimates; requires --near-paint")
+    p.add_argument("--track-backfill",action="store_true",help="Experimental Tracker V5 offline start recovery; requires --bounce-v81")
     a=p.parse_args()
+    if a.track_backfill and not a.report and not a.bounce_v81:
+        p.error("--track-backfill requires --bounce-v81")
     if a.contact_proxy and not a.report and not a.near_paint:
         p.error("--contact-proxy requires --near-paint")
     if a.near_paint and not a.report and not a.bounce_v81:
@@ -182,9 +185,12 @@ def main():
     report["tracker_config"]=dict(ac["tracker"])
     report["pipeline"]={}
     for name,changes in profiles.items():
-        run=copy.deepcopy(cfg);run["analyze"].update(changes,write_preview=False,reuse_identical_frames=False,bounce_v81_experimental=a.bounce_v81,near_paint_experimental=a.near_paint,contact_proxy_experimental=a.contact_proxy)
+        run=copy.deepcopy(cfg);run["analyze"].update(changes,write_preview=False,reuse_identical_frames=False,bounce_v81_experimental=a.bounce_v81,near_paint_experimental=a.near_paint,contact_proxy_experimental=a.contact_proxy,track_backfill_experimental=a.track_backfill)
         r=analyze_camera(a.video,a.camera,run,ball_model=str(model),use_pose=a.with_pose,max_frames=a.max_frames,device=a.device)
         report["pipeline"][name]={"meta":r["meta"],"ball":r["ball"],"events":r["events"]}
+        if "track_backfill" in r:
+            report["pipeline"][name]["track_backfill"]=r["track_backfill"]
+            print("Tracker V5 added:",[p["f"] for p in r["track_backfill"]["added"]],flush=True)
         if "contact_proxy" in r:
             report["pipeline"][name]["contact_proxy"]=r["contact_proxy"]
             print("Contact proxy:",[(x["frame"],x["status"],x["contact_image_xy"]) for x in r["contact_proxy"]["rows"]],flush=True)
