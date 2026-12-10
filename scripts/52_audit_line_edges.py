@@ -19,10 +19,10 @@ def crossing(x0,x1,y0,y1,threshold):
     return x0+(x1-x0)*float(np.clip((threshold-y0)/(y1-y0),0,1))
 
 
-def fit_edges(gray,sat,a,b,scale):
+def fit_edges(gray,sat,a,b,scale,min_length=60):
     a,b=np.asarray(a,float),np.asarray(b,float)
     length=float(np.linalg.norm(b-a))
-    if not np.isfinite(length) or length<60*scale:return None
+    if not np.isfinite(length) or length<max(24.,min_length*scale):return None
     normal=np.array([-(b-a)[1],(b-a)[0]])/length
     radius=max(9,round(11*scale))
     offsets=np.arange(-radius,radius+.25,.5,dtype=np.float32)
