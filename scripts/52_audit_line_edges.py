@@ -94,7 +94,7 @@ def fit_edges(gray,sat,a,b,scale,min_length=60):
                 sampled_fraction=[float(u.min()),float(u.max())])
 
 
-def audit_frame(image,projection):
+def audit_frame(image,projection,local_contrast=False):
     gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY).astype(np.float32)
     sat=cv2.cvtColor(image,cv2.COLOR_BGR2HSV)[:,:,1]
     scale=max(image.shape[:2])/1280.
@@ -103,6 +103,12 @@ def audit_frame(image,projection):
     result={}
     for i,name in enumerate(("kitchen","right","baseline","left")):
         result[name]=fit_edges(gray,sat,corners[i],corners[(i+1)%4],scale)
+        if result[name] is not None:
+            if local_contrast:result[name]["method"]="V1"
+        elif local_contrast:
+            from pickvar.line_edges_local import fit_edges_local
+            result[name]=fit_edges_local(gray,sat,corners[i],corners[(i+1)%4],scale)
+            if result[name] is not None:result[name]["method"]="V2"
     return result
 
 
@@ -111,6 +117,7 @@ def main():
     p.add_argument("--report",required=True,type=Path)
     p.add_argument("--output",required=True,type=Path)
     p.add_argument("--view",action="store_true",help="Inspect candidate frames, one at a time")
+    p.add_argument("--local-contrast",action="store_true",help="Try local contrast V2 for lines rejected by V1")
     a=p.parse_args()
     report=json.loads(a.report.read_text());run=report["pipeline"]["unfiltered"];meta=run["meta"]
     snaps={int(k):v for k,v in run["near_paint"]["snapshots"].items()}
@@ -134,7 +141,7 @@ def main():
             valid=(k is not None and snap.get("state")=="REFINED" and snap.get("projection") is not None
                    and span is not None and span["start"]<=k and snap["scene_id"]==span["scene_id"]
                    and f-k<=max(1,round(fps*.25)))
-            edges=audit_frame(image,snap["projection"]) if valid else {}
+            edges=audit_frame(image,snap["projection"],a.local_contrast) if valid else {}
             row=dict(frame=f,snapshot_frame=k,scene_id=span["scene_id"] if span else None,
                      status="measured_edges" if valid else "geometry_unavailable",edges=edges,
                      contact=events.get(f),review_only=True,verdict="UNKNOWN")
@@ -143,9 +150,13 @@ def main():
                 stats["refreshes"]+=1
                 for name,e in edges.items():stats[name+"_ok" if e else name+"_failed"]+=1
                 stats["all_four_ok"]+=int(all(edges.values()))
+                if a.local_contrast:
+                    for name,e in edges.items():
+                        if e:stats[name+"_method_"+e["method"].lower()]+=1
             if f not in events:continue
             print("Frame",f,"|",row["status"],"| widths px:",
                   {name:e["width_median_px"] if e else None for name,e in edges.items()},flush=True)
+            if a.local_contrast:print("  Methods:",{name:e["method"] if e else None for name,e in edges.items()},flush=True)
             if not show:continue
             vis=image.copy()
             for name,e in edges.items():
@@ -172,7 +183,7 @@ def main():
     print("Refresh summary:",dict(stats))
     print("Candidate frames with all four edges:",sum(all(results[f]["edges"].values()) and bool(results[f]["edges"]) for f in events),"/",len(events))
     print("Marked bad:",marks)
-    out=dict(summary=dict(stats),frames=results,marked_bad=marks,
+    out=dict(summary=dict(stats),frames=results,marked_bad=marks,edge_mode="hybrid_local" if a.local_contrast else "v1",
              note="Negative edge is exterior to near service box; kitchen is not an outer court boundary. Side lines only measured baseline-to-kitchen, not extended through NVZ. Half-contrast paint edge estimates are review-only; no IN/OUT.")
     a.output.parent.mkdir(parents=True,exist_ok=True)
     a.output.write_text(json.dumps(out,indent=2))
