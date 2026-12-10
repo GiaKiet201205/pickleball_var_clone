@@ -106,7 +106,10 @@ def main():
     p.add_argument("--contact-proxy",action="store_true",help="Export review-only bounding box bottom estimates; requires --near-paint")
     p.add_argument("--track-backfill",action="store_true",help="Experimental Tracker V5 offline start recovery; requires --bounce-v81")
     p.add_argument("--near-paint-hybrid",action="store_true",help="Try V1, V2, then mixed same-frame stripes; requires --near-paint")
+    p.add_argument("--bounce-v82",action="store_true",help="Opt in to gap-supported turns and weak exit deferrals; requires --bounce-v81")
     a=p.parse_args()
+    if a.bounce_v82 and not a.report and not a.bounce_v81:
+        p.error("--bounce-v82 requires --bounce-v81")
     if a.near_paint_hybrid and not a.report and not a.near_paint:
         p.error("--near-paint-hybrid requires --near-paint")
     if a.track_backfill and not a.report and not a.bounce_v81:
@@ -188,7 +191,7 @@ def main():
     report["tracker_config"]=dict(ac["tracker"])
     report["pipeline"]={}
     for name,changes in profiles.items():
-        run=copy.deepcopy(cfg);run["analyze"].update(changes,write_preview=False,reuse_identical_frames=False,bounce_v81_experimental=a.bounce_v81,near_paint_experimental=a.near_paint,contact_proxy_experimental=a.contact_proxy,track_backfill_experimental=a.track_backfill,near_paint_hybrid_experimental=a.near_paint_hybrid)
+        run=copy.deepcopy(cfg);run["analyze"].update(changes,write_preview=False,reuse_identical_frames=False,bounce_v81_experimental=a.bounce_v81,near_paint_experimental=a.near_paint,contact_proxy_experimental=a.contact_proxy,track_backfill_experimental=a.track_backfill,near_paint_hybrid_experimental=a.near_paint_hybrid,bounce_v82_experimental=a.bounce_v82)
         r=analyze_camera(a.video,a.camera,run,ball_model=str(model),use_pose=a.with_pose,max_frames=a.max_frames,device=a.device)
         report["pipeline"][name]={"meta":r["meta"],"ball":r["ball"],"events":r["events"]}
         if "track_backfill" in r:
@@ -202,8 +205,11 @@ def main():
             print("Near paint:",{k:v for k,v in r["meta"]["contact_observations"].items() if k.startswith("near_paint_")},flush=True)
         if "bounce_v81" in r:
             report["pipeline"][name]["bounce_v81"]=r["bounce_v81"]
-            print("V8.1 retained:",[e["frame"] for e in r["bounce_v81"]["retained"]],flush=True)
-            print("V8.1 deferred:",[(e["frame"],e["review_reason"]) for e in r["bounce_v81"]["deferred"]],flush=True)
+            version=r["bounce_v81"]["version"]
+            print(f"V{version} retained:",[e["frame"] for e in r["bounce_v81"]["retained"]],flush=True)
+            print(f"V{version} deferred:",[(e["frame"],e["review_reason"]) for e in r["bounce_v81"]["deferred"]],flush=True)
+            if "gap_audit" in r["bounce_v81"]:
+                print("V8.2 gap audit:",r["bounce_v81"]["gap_audit"],flush=True)
         print(name,r["meta"]["contact_observations"],flush=True)
     (out/"diagnostics.json").write_text(json.dumps(report,indent=2,ensure_ascii=False,default=str),encoding="utf-8")
     print(f"Raw YOLO candidates in {report['raw_frames']}/{len(frames)} frames (not ground truth); {out}")
