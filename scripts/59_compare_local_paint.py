@@ -73,7 +73,7 @@ def main():
                   "| shift:",d2.get("near_shift_px"),flush=True)
             for name,d in d2.get("lines",{}).items():
                 print(" ",name,d.get("failed","ok"),"samples:",d.get("samples"),
-                      "offset:",[round(x,2) for x in d.get("offset_px",[])],
+                      "offset:",([round(x,2) for x in d["offset_px"]] if isinstance(d.get("offset_px"),(list,tuple)) else d.get("offset_px")),
                       "width:",d.get("median_width_px"),flush=True)
             if not show:continue
             cv2.namedWindow("Near paint V2 comparison",cv2.WINDOW_NORMAL)
