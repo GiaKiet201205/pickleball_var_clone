@@ -174,6 +174,14 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         cap.release()
         raise ValueError("Experimental Bounce V8.1 requires Side and pose enabled")
     v81_raw, v81_court = {}, {}
+    paint_enabled = bool(acfg.get("near_paint_experimental", False))
+    if paint_enabled and (view != "side" or not v81_enabled or not acfg.get("automatic_near_court",True)):
+        cap.release()
+        raise ValueError("Near paint experiment requires Side, automatic court and Bounce V8.1")
+    paint_current,paint_refresh_frame,paint_scene=None,None,None
+    paint_history={}
+    if paint_enabled:
+        from .near_paint import experimental_snapshot
     ground_observations={}
     motion_observations={}
     primary=PrimaryViewGate(fps,view) if view=='side' and acfg.get('side_primary_view_only',True) else None
@@ -211,6 +219,10 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 if near is not None:
                     near.reset_geometry()
             if not accepted:
+                if paint_enabled:
+                    paint_current,paint_refresh_frame,paint_scene=None,None,None
+                    paint_history[f]=dict(state="UNAVAILABLE",scene_id=primary.scene_id if primary is not None else local_scene)
+                    observations["near_paint_unavailable_frames"]+=1
                 skipped_frames+=1
                 info.update(ball_ground_observation=None,ball_motion_observation=None)
                 if near is not None:
@@ -248,6 +260,26 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 info['near_court']=projection
                 info['near_court_changed']=changed
                 info['near_court_status']=near.status()
+                if paint_enabled:
+                    tick=time.perf_counter()
+                    if paint_scene!=scene_id or projection is None:
+                        paint_current,paint_refresh_frame=None,None
+                    paint_scene=scene_id
+                    if projection is not None and changed:
+                        paint_current,detail=experimental_snapshot(frame,projection)
+                        paint_refresh_frame=f
+                        observations["near_paint_attempts"]+=1
+                        observations["near_paint_successes"]+=int(paint_current is not None)
+                        paint_history[f]=dict(state="REFINED" if paint_current is not None else "FALLBACK",
+                                              scene_id=scene_id,detail=detail,projection=paint_current)
+                    elif projection is None:
+                        paint_history[f]=dict(state="UNAVAILABLE",scene_id=scene_id)
+                    elif paint_refresh_frame is None:
+                        paint_history[f]=dict(state="FALLBACK",scene_id=scene_id)
+                    observations["near_paint_refined_frames" if paint_current is not None else
+                                 "near_paint_fallback_frames" if projection is not None else
+                                 "near_paint_unavailable_frames"]+=1
+                    timing["near_paint"]+=time.perf_counter()-tick
             if pose:
                 from .player_scene import PlayerScene,SidePlayerScene
                 # Person filtering and line calls must share the current
@@ -380,4 +412,5 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         "ball": ball, "players": players, "events": events,
         'court_projections':near.history if near is not None else {},
         **({'bounce_v81':v81_result} if v81_result is not None else {}),
+        **({'near_paint':dict(version='1',review_only=True,reference='paint_center',snapshots=paint_history)} if paint_enabled else {}),
     }
