@@ -180,6 +180,9 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     backfill_times={}
     v81_raw, v81_court = {}, {}
     paint_enabled = bool(acfg.get("near_paint_experimental", False))
+    paint_hybrid = bool(acfg.get("near_paint_hybrid_experimental", False))
+    if paint_hybrid and not paint_enabled:
+        raise ValueError("Hybrid paint requires experimental near paint")
     if paint_enabled and (view != "side" or not v81_enabled or not acfg.get("automatic_near_court",True)):
         cap.release()
         raise ValueError("Near paint experiment requires Side, automatic court and Bounce V8.1")
@@ -190,7 +193,10 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     paint_current,paint_refresh_frame,paint_scene=None,None,None
     paint_history={}
     if paint_enabled:
-        from .near_paint import experimental_snapshot
+        if paint_hybrid:
+            from .near_paint_hybrid import hybrid_snapshot as experimental_snapshot
+        else:
+            from .near_paint import experimental_snapshot
     ground_observations={}
     motion_observations={}
     primary=PrimaryViewGate(fps,view) if view=='side' and acfg.get('side_primary_view_only',True) else None
@@ -279,6 +285,8 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                         paint_refresh_frame=f
                         observations["near_paint_attempts"]+=1
                         observations["near_paint_successes"]+=int(paint_current is not None)
+                        if paint_hybrid:
+                            observations["near_paint_method_"+detail["method"].lower()]+=1
                         paint_history[f]=dict(state="REFINED" if paint_current is not None else "FALLBACK",
                                               scene_id=scene_id,detail=detail,projection=paint_current)
                     elif projection is None:
@@ -442,5 +450,5 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         **({'bounce_v81':v81_result} if v81_result is not None else {}),
         **({'track_backfill':backfill_result} if backfill_result is not None else {}),
         **({'contact_proxy':contact_result} if contact_result is not None else {}),
-        **({'near_paint':dict(version='1',review_only=True,reference='paint_center',snapshots=paint_history)} if paint_enabled else {}),
+        **({'near_paint':dict(version='hybrid-1' if paint_hybrid else '1',review_only=True,reference='paint_center',snapshots=paint_history)} if paint_enabled else {}),
     }
