@@ -101,7 +101,10 @@ def main():
     p.add_argument("--max-interp",type=int,help="Maximum missing frames filled by final track interpolation (0 disables it)")
     p.add_argument("--max-missed",type=int,help="Experimental tracker loss timeout in frames")
     p.add_argument("--min-seg-len",type=int,help="Experimental minimum final contiguous track length")
+    p.add_argument("--bounce-v81",action="store_true",help="Experimental batch bounce proposals; all review-only")
     a=p.parse_args()
+    if a.bounce_v81 and not a.report and not a.with_pose:
+        p.error("--bounce-v81 requires --with-pose")
     if a.max_missed is not None and a.max_missed < 0:
         p.error("--max-missed must be nonnegative")
     if a.min_seg_len is not None and a.min_seg_len < 1:
@@ -173,9 +176,13 @@ def main():
     report["tracker_config"]=dict(ac["tracker"])
     report["pipeline"]={}
     for name,changes in profiles.items():
-        run=copy.deepcopy(cfg);run["analyze"].update(changes,write_preview=False,reuse_identical_frames=False)
+        run=copy.deepcopy(cfg);run["analyze"].update(changes,write_preview=False,reuse_identical_frames=False,bounce_v81_experimental=a.bounce_v81)
         r=analyze_camera(a.video,a.camera,run,ball_model=str(model),use_pose=a.with_pose,max_frames=a.max_frames,device=a.device)
         report["pipeline"][name]={"meta":r["meta"],"ball":r["ball"],"events":r["events"]}
+        if "bounce_v81" in r:
+            report["pipeline"][name]["bounce_v81"]=r["bounce_v81"]
+            print("V8.1 retained:",[e["frame"] for e in r["bounce_v81"]["retained"]],flush=True)
+            print("V8.1 deferred:",[(e["frame"],e["review_reason"]) for e in r["bounce_v81"]["deferred"]],flush=True)
         print(name,r["meta"]["contact_observations"],flush=True)
     (out/"diagnostics.json").write_text(json.dumps(report,indent=2,ensure_ascii=False,default=str),encoding="utf-8")
     print(f"Raw YOLO candidates in {report['raw_frames']}/{len(frames)} frames (not ground truth); {out}")
