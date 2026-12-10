@@ -169,6 +169,11 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     n = info["n_frames"] if not max_frames else min(start_frame+max_frames, info["n_frames"])
     if start_frame:cap.set(cv2.CAP_PROP_POS_FRAMES,start_frame)
     raw, players, last_persons, f = [], {}, [], start_frame
+    v81_enabled = bool(acfg.get("bounce_v81_experimental", False))
+    if v81_enabled and (view != "side" or not use_pose):
+        cap.release()
+        raise ValueError("Experimental Bounce V8.1 requires Side and pose enabled")
+    v81_raw, v81_court = {}, {}
     ground_observations={}
     motion_observations={}
     primary=PrimaryViewGate(fps,view) if view=='side' and acfg.get('side_primary_view_only',True) else None
@@ -279,6 +284,9 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                     observations["local_recovery_frames"]+=int(bool(extra));dets.extend(extra)
                 cached_dets=list(dets)
             timing['ball'] += time.perf_counter()-tick
+            if v81_enabled:
+                v81_raw[f] = [tuple(map(float,d)) for d in dets]
+                v81_court[f] = near.current if near is not None else None
             observations["candidate_frames"]+=int(bool(dets))
             o = tracker.update(f, dets)
             if o and o.get("state")=="pred":observations["predicted_frames"]+=1
@@ -343,6 +351,18 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         from .adjudication import strict_candidate
         events = [strict_candidate(e) if e['type'] == 'bounce' else e for e in events]
     check()
+    v81_result = None
+    if v81_enabled:
+        from .bounce_v81 import analyze_candidates
+        tick=time.perf_counter()
+        v81_result=analyze_candidates(video,events,ball,v81_raw,analysis_spans,v81_court,
+            fps,info['width'],info['height'],pose.pose_model,device,check)
+        timing['bounce_v81'] += time.perf_counter()-tick
+        # Only retained proposals enter the experimental event stream. Deferred
+        # items stay available for manual review in bounce_v81; no line verdicts.
+        events=sorted([e for e in events if e['type']!='bounce']+v81_result['retained'],key=lambda e:e['frame_exact'])
+        observations['v81_retained']=len(v81_result['retained'])
+        observations['v81_deferred']=len(v81_result['deferred'])
     elapsed = time.perf_counter()-started
     return {
         "meta": {"cam": cam, "view": view, "video": str(video), "fps": fps, "width": info["width"],
@@ -359,4 +379,5 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                  'near_court_status':near.status() if near is not None else None},
         "ball": ball, "players": players, "events": events,
         'court_projections':near.history if near is not None else {},
+        **({'bounce_v81':v81_result} if v81_result is not None else {}),
     }
