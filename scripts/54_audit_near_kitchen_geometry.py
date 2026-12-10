@@ -15,54 +15,7 @@ fit_edges=import_module("52_audit_line_edges").fit_edges
 geometry_v1=import_module("53_audit_boundary_geometry").geometry
 
 
-def distance(line,p):
-    l=np.asarray(line,float);n=float(np.linalg.norm(l[:2]))
-    return float(l@np.r_[p,1.]/n)
-
-
-def net_reference(h):
-    p,q=h.court_to_image([[0,NET_Y],[COURT_W,NET_Y]])
-    mid=h.court_to_image([[COURT_W/2,NVZ_Y0]])[0]
-    line=np.cross(np.r_[p,1.],np.r_[q,1.])
-    n=float(np.linalg.norm(line[:2]))
-    if not np.isfinite(line).all() or n<1e-8:return None
-    line/=n
-    if distance(line,mid)<0:line=-line
-    return line.tolist()
-
-
-def measure(image,h,edges,scale,local_contrast=False):
-    # Both segments are independently remeasured, not extended from baseline.
-    gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY).astype(np.float32)
-    sat=cv2.cvtColor(image,cv2.COLOR_BGR2HSV)[:,:,1]
-    # Match the V1 winding: left points from baseline toward net; right
-    # points from net toward baseline, so positive points into the court.
-    segments={"left":h.court_to_image([[0,NVZ_Y0],[0,NET_Y]]),
-              "right":h.court_to_image([[COURT_W,NET_Y],[COURT_W,NVZ_Y0]])}
-    out={};reasons={}
-    for name,(a,b) in segments.items():
-        e=fit_edges(gray,sat,a,b,scale,min_length=30)
-        if local_contrast:
-            if e is not None:e['method']='V1'
-            else:
-                from pickvar.line_edges_local import fit_edges_local
-                e=fit_edges_local(gray,sat,a,b,scale,min_length=30)
-                if e is not None:e['method']='V2'
-        if e is None:out[name]=None;reasons[name]="insufficient_paint";continue
-        if not edges.get(name):out[name]=None;reasons[name]="missing_service_edge";continue
-        old=edges[name]["negative_edge"]["line"]
-        p,q=e["negative_edge"]["endpoints"]
-        # Check join and orientation. The old line is used only as a consistency
-        # check, not as an unmeasured kitchen boundary.
-        join=p if name=="left" else q
-        far=q if name=="left" else p
-        if abs(distance(old,join))>3*scale or abs(distance(old,far))>5*scale:
-            out[name]=None;reasons[name]="inconsistent_with_service_edge";continue
-        mid=h.court_to_image([[COURT_W/2,(NVZ_Y0+NET_Y)/2]])[0]
-        if distance(e["negative_edge"]["line"],mid)<=0:
-            out[name]=None;reasons[name]="wrong_orientation";continue
-        out[name]=e;reasons[name]="ok"
-    return out,reasons
+from pickvar.paint_geometry import distance,net_reference,measure
 
 
 def extended_geometry(edges,kitchen,net,point,band,scale):

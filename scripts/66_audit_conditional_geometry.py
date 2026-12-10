@@ -69,21 +69,14 @@ def reviewed_status(row):
     return row["geometry"]["geometric_status"]
 
 
-def far_projection(projection):
-    """Rotate court coordinates 180 degrees, preserving image winding.
-
-    The far baseline becomes y=0 and the far kitchen becomes NVZ_Y0.
-    The existing near-half edge fitter/classifier can then be reused.
-    The projected far paint is only a search seed, never measured evidence.
-    """
-    rotate=np.array([[-1.,0.,COURT_W],[0.,-1.,COURT_L],[0.,0.,1.]])
-    return dict(projection,H=(rotate@np.asarray(projection["H"],float)).tolist())
+from pickvar.paint_geometry import (far_projection,select_snapshot,measure_full_court,classify_point,stable_binary_code,estimate_retained_geometry)
 
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--report",required=True,type=Path)
-    p.add_argument("--review",required=True,type=Path)
+    p.add_argument("--review",type=Path,help="Manual reference for audit; not used in --pipeline-replay")
+    p.add_argument("--pipeline-replay",action="store_true",help="Run the new pipeline geometry stage from cached retained proposals, no manual labels")
     p.add_argument("--deferred-audit",type=Path,help="Optional cached deferred evidence; omit for retained-only audits")
     p.add_argument("--output",type=Path)
     p.add_argument("--view",action="store_true")
@@ -94,6 +87,22 @@ def main():
     if a.no_write and a.output is not None:p.error("Use either --no-write or --output")
     if not a.no_write and a.output is None:p.error("--output is required unless --no-write is set")
     if a.output is not None and a.output.resolve() in {x.resolve() for x in (a.report,a.review,a.deferred_audit) if x is not None}:p.error("Separate output required")
+    if a.pipeline_replay:
+        if not a.no_write or a.review is not None or a.deferred_audit is not None or a.frames is not None or a.view:
+            p.error("--pipeline-replay requires --no-write and no review/deferred/frames/view")
+        report=json.loads(a.report.read_text())
+        run=report["pipeline"]["unfiltered"]
+        result=estimate_retained_geometry(report["video"],run["bounce_v81"]["retained"],
+            run["contact_proxy"]["rows"],run["near_paint"]["snapshots"],run["meta"])
+        for row in result["rows"]:
+            print("Frame",row["frame"],"| geometry:",row["geometry"]["geometric_status"],
+                  row["geometry"]["reason"],"| half:",row["geometry"].get("court_half"),
+                  "| code:",row.get("diagnostic_binary_code"),"| bands:",row["sensitivity"])
+        print("Estimated binary candidates:",result["diagnostic_binary_counts"])
+        print("Without binary estimate:",result["withheld_count"])
+        print("Official calls: none. No output written.")
+        return
+    if a.review is None:p.error("--review required unless --pipeline-replay is selected")
     report=json.loads(a.report.read_text());review=json.loads(a.review.read_text())
     audit=json.loads(a.deferred_audit.read_text()) if a.deferred_audit is not None else {"rows":[]}
     run=report["pipeline"]["unfiltered"];meta=run["meta"]
@@ -140,51 +149,22 @@ def main():
             if not ok:raise RuntimeError(f"Cannot decode {f}")
             if f not in wanted:continue
             if im.shape[:2]!=(h,w):raise RuntimeError("Dimensions mismatch")
-            i=bisect.bisect_right(keys,f)-1;k=keys[i] if i>=0 else None
-            snap=snaps.get(k,{})
-            span=next((s for s in spans if s["start"]<=f<=s["end"]),None)
-            valid=(k is not None and snap.get("state")=="REFINED" and snap.get("projection") is not None
-                   and span is not None and span["start"]<=k and snap["scene_id"]==span["scene_id"]
-                   and f-k<=max(1,round(meta["fps"]*.25)))
-            edges={};extra={};reasons={};net=None;hom=None
-            far_edges={};far_extra={};far_reasons={};far_net=None;far_inferred={};far_attempted=False
-            if valid:
-                hom=CourtHomography(snap["projection"]["H"])
-                edges=edges_module.audit_frame(im,snap["projection"],local_contrast=True)
-                extra,reasons=kitchen_module.measure(im,hom,edges,scale,local_contrast=True)
-                net=kitchen_module.net_reference(hom)
+            k,projection=select_snapshot(snaps,keys,spans,f,meta["fps"])
+            valid=projection is not None
+            hom=CourtHomography(projection["H"]) if valid else None
+            frame_points=[]
+            for event in wanted[f]:
+                pp=(retained.get(f,{}) if event["proposal_status"]=="retained" else deferred.get(f,{}).get("proxy",{}))
+                if pp.get("status")=="proxy":frame_points.append(pp.get("contact_image_xy"))
+                mark=labels.get(id(event))
+                if mark is not None:frame_points.append(mark.get("image_xy"))
+            data=measure_full_court(im,projection,frame_points,scale,full_court=a.full_court)
+            edges,extra,reasons,net=(data[k] for k in ("edges","kitchen","reasons","net"))
+            far_edges,far_extra,far_reasons,far_net,far_attempted=(data[k] for k in ("far_edges","far_kitchen","far_reasons","far_net","far_attempted"))
             inferred=inferred_kitchen_edges(edges,extra,net)
-            if a.full_court and valid and net is not None:
-                # Do not spend time measuring far paint for a near-only event.
-                frame_points=[]
-                for event in wanted[f]:
-                    pp=(retained.get(f,{}) if event["proposal_status"]=="retained" else deferred.get(f,{}).get("proxy",{}))
-                    if pp.get("status")=="proxy":
-                        frame_points.append(pp.get("contact_image_xy"))
-                    mark=labels.get(id(event))
-                    if mark is not None:frame_points.append(mark.get("image_xy"))
-                far_attempted=any(p is not None and kitchen_module.distance(net,p)<0 for p in frame_points)
-                if far_attempted:
-                    rotated=far_projection(snap["projection"])
-                    far_hom=CourtHomography(rotated["H"])
-                    far_edges=edges_module.audit_frame(im,rotated,local_contrast=True)
-                    far_extra,far_reasons=kitchen_module.measure(im,far_hom,far_edges,scale,local_contrast=True)
-                    far_net=kitchen_module.net_reference(far_hom)
-                    far_inferred=inferred_kitchen_edges(far_edges,far_extra,far_net)
+            far_inferred=inferred_kitchen_edges(far_edges,far_extra,far_net)
             def classify(point,band):
-                if point is None:return unknown("contact_unavailable")
-                if not valid:return unknown("geometry_unavailable")
-                if net is None:return unknown("net_reference_unavailable")
-                d=kitchen_module.distance(net,point)
-                guard=max(10*scale,2*band)
-                if a.full_court and d < -guard:
-                    if far_net is None:return dict(unknown("far_geometry_unavailable"),court_half="far")
-                    if kitchen_module.distance(far_net,point)<=guard:
-                        return dict(unknown("far_net_reference_conflict"),court_half="far")
-                    return dict(geometry(far_edges,far_extra,far_net,point,band,scale),court_half="far")
-                if d<=guard:
-                    return unknown("near_net_or_far_scope")
-                return dict(geometry(edges,extra,net,point,band,scale),court_half="near") if a.full_court else geometry(edges,extra,net,point,band,scale)
+                return classify_point(data,point,band,scale,full_court=a.full_court,valid=valid)
             for e in wanted[f]:
                 status=e["proposal_status"]
                 proxy=retained.get(f,{}) if status=="retained" else deferred.get(f,{}).get("proxy",{})
@@ -267,9 +247,8 @@ def main():
     binary_comparisons=Counter()
     for row in rows:
         status=row["geometry"]["geometric_status"]
-        if (row["proposal_status"]=="retained" and status in codes
-                and set(row["sensitivity"].values())=={status}):
-            code=codes[status]
+        code=stable_binary_code(row["proposal_status"],status,row["sensitivity"])
+        if code is not None:
             row["diagnostic_binary_code"]=code
             binary_candidates[code]+=1
             if row.get("visual_review")=="aligned":binary_aligned[code]+=1

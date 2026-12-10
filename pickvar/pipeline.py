@@ -194,6 +194,10 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     if contact_enabled and not paint_enabled:
         cap.release()
         raise ValueError("Contact proxy requires experimental near paint and Bounce V8.1")
+    full_geometry_enabled=bool(acfg.get("full_court_geometry_experimental",False))
+    if full_geometry_enabled and not contact_enabled:
+        cap.release()
+        raise ValueError("Full-court geometry requires the existing contact proxy experiment")
     paint_current,paint_refresh_frame,paint_scene=None,None,None
     paint_history={}
     if paint_enabled:
@@ -435,6 +439,14 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         timing["contact_proxy"]+=time.perf_counter()-tick
         observations["contact_proxy_frames"]=contact_result["inference_frames"]
         observations["contact_proxy_available"]=sum(r["status"]=="proxy" for r in contact_result["rows"])
+    full_geometry_result=None
+    if full_geometry_enabled:
+        from .paint_geometry import estimate_retained_geometry
+        tick=time.perf_counter()
+        full_geometry_result=estimate_retained_geometry(video,v81_result["retained"],contact_result["rows"],paint_history,
+            dict(width=info["width"],height=info["height"],fps=fps,analysis_spans=analysis_spans),check)
+        timing["full_court_geometry"]+=time.perf_counter()-tick
+        observations["binary_geometry_estimates"]=sum(full_geometry_result["diagnostic_binary_counts"].values())
     elapsed = time.perf_counter()-started
     return {
         "meta": {"cam": cam, "view": view, "video": str(video), "fps": fps, "width": info["width"],
@@ -454,5 +466,6 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         **({'bounce_v81':v81_result} if v81_result is not None else {}),
         **({'track_backfill':backfill_result} if backfill_result is not None else {}),
         **({'contact_proxy':contact_result} if contact_result is not None else {}),
+        **({'full_court_geometry':full_geometry_result} if full_geometry_result is not None else {}),
         **({'near_paint':dict(version='hybrid-1' if paint_hybrid else '1',review_only=True,reference='paint_center',snapshots=paint_history)} if paint_enabled else {}),
     }

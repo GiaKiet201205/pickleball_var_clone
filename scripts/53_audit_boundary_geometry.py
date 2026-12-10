@@ -8,48 +8,9 @@ from collections import Counter
 from pathlib import Path
 import numpy as np
 
-NAMES=("left","right","baseline","kitchen")
-OUTER=("left","right","baseline")
-
-
-def geometry(edges,point,band):
-    if not all(edges.get(k) for k in NAMES):
-        return dict(geometric_status="UNKNOWN",reason="missing_measured_edges")
-    p=np.asarray(point,float)
-    if p.shape!=(2,) or not np.isfinite(p).all():
-        return dict(geometric_status="UNKNOWN",reason="invalid_point")
-    segments={k:np.asarray(edges[k]["negative_edge"]["endpoints"],float) for k in NAMES}
-    if any(s.shape!=(2,2) or not np.isfinite(s).all() for s in segments.values()):
-        return dict(geometric_status="UNKNOWN",reason="invalid_edges")
-    interior=np.mean(np.concatenate(list(segments.values())),axis=0)
-    distances={};along={}
-    for k,s in segments.items():
-        line=np.asarray(edges[k]["negative_edge"]["line"],float)
-        if line.shape!=(3,) or not np.isfinite(line).all():
-            return dict(geometric_status="UNKNOWN",reason="invalid_edge_line")
-        norm=np.linalg.norm(line[:2]);delta=s[1]-s[0];length2=float(delta@delta)
-        if norm<1e-8 or length2<1e-8:
-            return dict(geometric_status="UNKNOWN",reason="degenerate_edge")
-        line=line/norm
-        if float(line@np.r_[interior,1.])<=0:
-            return dict(geometric_status="UNKNOWN",reason="inconsistent_edge_orientation")
-        distances[k]=float(line@np.r_[p,1.])
-        along[k]=float((p-s[0])@delta/length2)
-    result=dict(signed_edge_distances_px={k:round(v,3) for k,v in distances.items()},
-                edge_along_fraction={k:round(v,3) for k,v in along.items()},
-                kitchen_scope_only=True,review_band_px=band)
-    # Kitchen is not an outer rally boundary. Our side lines end at the
-    # kitchen; do not extrapolate them into NVZ or far court.
-    if distances["kitchen"]<=band:
-        return dict(result,geometric_status="UNKNOWN",reason="near_kitchen_or_beyond_measured_scope")
-    closest=min(OUTER,key=lambda k:distances[k])
-    margin=distances[closest]
-    result.update(nearest_limit_edge=closest,signed_margin_px=round(margin,3))
-    # Refuse distant extrapolation of the most relevant measured segment.
-    if not -.12<=along[closest]<=1.12:
-        return dict(result,geometric_status="UNKNOWN",reason="edge_extension_not_supported")
-    state="IN" if margin>band else "OUT" if margin< -band else "CLOSE"
-    return dict(result,geometric_status=state,reason="proxy_geometry_only")
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from pickvar.paint_geometry import NAMES,OUTER,service_geometry as geometry
 
 
 def main():

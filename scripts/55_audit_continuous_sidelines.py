@@ -14,50 +14,7 @@ v2=import_module("54_audit_near_kitchen_geometry")
 v1=import_module("53_audit_boundary_geometry")
 
 
-def classify(edges,kitchen,net,p,band,scale):
-    base=v1.geometry(edges,p,band)
-    if base["geometric_status"]!="UNKNOWN" or base["reason"]!="near_kitchen_or_beyond_measured_scope":
-        return dict(base,scope="service_v1")
-    p=np.asarray(p,float)
-    out=dict(scope="near_kitchen",geometric_status="UNKNOWN",review_band_px=band)
-    if net is None:return dict(out,reason="net_reference_unavailable")
-    net_d=v2.distance(net,p)
-    guard=max(10*scale,2*band)
-    out.update(net_reference_distance_px=round(net_d,3),net_guard_px=guard)
-    if net_d<=guard:return dict(out,reason="near_net_or_far_scope")
-    # Scope is bounded by the kitchen and projected net cross-sections;
-    # an interior point need not have a perpendicular foot on a short
-    # sideline segment. Use half-planes rather than segment projection.
-    bounds={};sources={};distances={}
-    for name in ("left","right","baseline"):
-        service=v2.distance(edges[name]["negative_edge"]["line"],p)
-        if not np.isfinite(service):return dict(out,reason="invalid_distance")
-        if name=="baseline":
-            bounds[name]=[service-band,service+band]
-            sources[name]="direct_service"
-        elif kitchen.get(name) is not None:
-            direct=v2.distance(kitchen[name]["negative_edge"]["line"],p)
-            if not np.isfinite(direct):return dict(out,reason="invalid_distance")
-            bounds[name]=[min(service,direct)-band,max(service,direct)+band]
-            sources[name]="direct_kitchen_and_service"
-            distances[name+"_direct"]=round(direct,3)
-        else:
-            # A hidden sideline may be drawn as a continuation. Its signed
-            # distance is a weaker estimate; use a larger illustrative band.
-            bounds[name]=[service-2*band,service+2*band]
-            sources[name]="inferred_service_extension"
-        distances[name]=round(service,3)
-    low=min(v[0] for v in bounds.values())
-    high=min(v[1] for v in bounds.values())
-    inferred=any(v=="inferred_service_extension" for v in sources.values())
-    state="IN" if low>0 else "OUT" if high<0 else "CLOSE"
-    # Missing direct evidence must not create an OUT result from an
-    # extrapolated boundary. Clearly interior geometry is still a proposal.
-    if inferred and state=="OUT":state="UNKNOWN"
-    reason="inferred_sideline_review_only" if inferred else "continuous_sidelines_review_only"
-    return dict(out,geometric_status=state,reason=reason,edge_sources=sources,
-                signed_service_distances_px=distances,
-                illustrative_margin_interval_px=[round(low,3),round(high,3)])
+from pickvar.paint_geometry import classify
 
 
 def main():
