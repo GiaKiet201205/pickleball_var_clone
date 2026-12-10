@@ -170,6 +170,10 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     if start_frame:cap.set(cv2.CAP_PROP_POS_FRAMES,start_frame)
     raw, players, last_persons, f = [], {}, [], start_frame
     v81_enabled = bool(acfg.get("bounce_v81_experimental", False))
+    v82_enabled = bool(acfg.get("bounce_v82_experimental", False))
+    if v82_enabled and not v81_enabled:
+        cap.release()
+        raise ValueError("Experimental Bounce V8.2 requires V8.1 review-only mode")
     if v81_enabled and (view != "side" or not use_pose):
         cap.release()
         raise ValueError("Experimental Bounce V8.1 requires Side and pose enabled")
@@ -416,7 +420,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         from .bounce_v81 import analyze_candidates
         tick=time.perf_counter()
         v81_result=analyze_candidates(video,events,ball,v81_raw,analysis_spans,v81_court,
-            fps,info['width'],info['height'],pose.pose_model,device,check)
+            fps,info['width'],info['height'],pose.pose_model,device,check,gap_experimental=v82_enabled)
         timing['bounce_v81'] += time.perf_counter()-tick
         # Only retained proposals enter the experimental event stream. Deferred
         # items stay available for manual review in bounce_v81; no line verdicts.
