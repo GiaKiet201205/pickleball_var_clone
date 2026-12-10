@@ -12,6 +12,10 @@
       "images": 84,
       "positive": 67
     },
+    "hard_train": {
+      "images": 200,
+      "positive": 87
+    },
     "test": {
       "images": 485,
       "positive": 281
