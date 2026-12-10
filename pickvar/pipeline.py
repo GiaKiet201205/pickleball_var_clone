@@ -178,6 +178,10 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     if paint_enabled and (view != "side" or not v81_enabled or not acfg.get("automatic_near_court",True)):
         cap.release()
         raise ValueError("Near paint experiment requires Side, automatic court and Bounce V8.1")
+    contact_enabled = bool(acfg.get("contact_proxy_experimental",False))
+    if contact_enabled and not paint_enabled:
+        cap.release()
+        raise ValueError("Contact proxy requires experimental near paint and Bounce V8.1")
     paint_current,paint_refresh_frame,paint_scene=None,None,None
     paint_history={}
     if paint_enabled:
@@ -395,6 +399,14 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         events=sorted([e for e in events if e['type']!='bounce']+v81_result['retained'],key=lambda e:e['frame_exact'])
         observations['v81_retained']=len(v81_result['retained'])
         observations['v81_deferred']=len(v81_result['deferred'])
+    contact_result=None
+    if contact_enabled:
+        from .contact_proxy import estimate_contacts
+        tick=time.perf_counter()
+        contact_result=estimate_contacts(video,v81_result["retained"],ball,detector,info["width"],info["height"],check)
+        timing["contact_proxy"]+=time.perf_counter()-tick
+        observations["contact_proxy_frames"]=contact_result["inference_frames"]
+        observations["contact_proxy_available"]=sum(r["status"]=="proxy" for r in contact_result["rows"])
     elapsed = time.perf_counter()-started
     return {
         "meta": {"cam": cam, "view": view, "video": str(video), "fps": fps, "width": info["width"],
@@ -412,5 +424,6 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         "ball": ball, "players": players, "events": events,
         'court_projections':near.history if near is not None else {},
         **({'bounce_v81':v81_result} if v81_result is not None else {}),
+        **({'contact_proxy':contact_result} if contact_result is not None else {}),
         **({'near_paint':dict(version='1',review_only=True,reference='paint_center',snapshots=paint_history)} if paint_enabled else {}),
     }
