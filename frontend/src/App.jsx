@@ -628,6 +628,7 @@ function App() {
               </button>
             ))}</div> : <p className="near-court-empty">Chưa phát hiện điểm nảy có đủ quỹ đạo và hình sân để đưa ra IN/OUT.</p>}
             <p className="near-court-status">{binaryUpload ? '1 = IN, 2 = OUT. Đây là ước lượng từ một camera, không phải xác nhận điểm chạm chính thức. Tình huống thiếu bằng chứng không phát hành kết quả.' : 'IN/OUT là đánh giá tự động từ video. Bấm vào pha bóng để kiểm tra ở 0.25×. Bóng còn đang bay không được tính là chạm sân.'}</p>
+            {binaryUpload && job?.state==='completed' && result?.meta?.landing_diagnostics && <p className="near-court-status">Ứng viên nảy: {result.meta.landing_diagnostics.retained} · Tạm hoãn: {result.meta.landing_diagnostics.deferred} · Có điểm chạm ước lượng: {result.meta.landing_diagnostics.measured_contact} · Có IN/OUT: {result.meta.landing_diagnostics.published}</p>}
             {binaryUpload && job?.state==='completed' && <p className="near-court-status">Ứng viên chưa đủ hình học: {result?.meta?.without_binary_estimate ?? 0}</p>}
           </article>
 

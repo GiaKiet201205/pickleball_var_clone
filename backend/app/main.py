@@ -420,6 +420,7 @@ def _run_analysis(
                 track_backfill_experimental=True,near_paint_experimental=True,
                 near_paint_hybrid_experimental=True,contact_proxy_experimental=True,
                 full_court_geometry_experimental=True,batch_use_pose=True)
+        print(f"[VAR] start: binary_upload={binary_upload} camera={camera}",flush=True)
         _update_job(job_id, state="processing", stage="Đang phân tích video", progress=5,
                     binary_upload=binary_upload,live_summary={"total_hits": 0, "total_bounces": 0, "players": []})
         raw = deque()
@@ -598,6 +599,34 @@ def _run_analysis(
             result["meta"]["binary_upload"]=True
             result["meta"]["landing_estimate_counts"]={str(code):sum(e["decision_code"]==code for e in landing_estimates) for code in (1,2)}
             result["meta"]["without_binary_estimate"]=geometry["withheld_count"]
+            retained=result["bounce_v81"]["retained"]
+            deferred=result["bounce_v81"]["deferred"]
+            published={(e["frame"],e["source"]) for e in landing_estimates}
+            blocked=Counter()
+            for row in geometry["rows"]:
+                if (row["frame"],row["source"]) in published:continue
+                status=row["geometry"]["geometric_status"]
+                reason=row["geometry"]["reason"]
+                if row["proxy_status"]!="proxy":reason="proxy:"+row["proxy_status"]
+                elif status=="CLOSE":reason="close_to_boundary"
+                elif status in ("IN","OUT") and "diagnostic_binary_code" not in row:reason="band_disagreement"
+                elif "diagnostic_binary_code" in row:reason="publication_mismatch"
+                blocked[reason]+=1
+            if len(retained)>len(geometry["rows"]):blocked["missing_geometry_row"]+=len(retained)-len(geometry["rows"])
+            diagnostic=dict(retained=len(retained),deferred=len(deferred),
+                measured_contact=sum(row["proxy_status"]=="proxy" for row in geometry["rows"]),
+                geometry_rows=len(geometry["rows"]),published=len(landing_estimates),
+                blocked=dict(blocked),deferred_reasons=dict(Counter(e.get("review_reason","unspecified") for e in deferred)))
+            result["meta"]["landing_diagnostics"]=diagnostic
+            print("[VAR] observations:",result["meta"].get("contact_observations",{}),flush=True)
+            print("[VAR] landing diagnostics:",diagnostic,flush=True)
+            print("[VAR] IN/OUT:",result["meta"]["landing_estimate_counts"],flush=True)
+            for row in geometry["rows"][:20]:
+                print("[VAR] frame",row["frame"],"source",row["source"],"proxy",row["proxy_status"],
+                    "snapshot",row["snapshot_frame"],"geometry",row["geometry"]["geometric_status"],
+                    row["geometry"]["reason"],"bands",row["sensitivity"],
+                    "code",row.get("diagnostic_binary_code"),flush=True)
+            if len(geometry["rows"])>20:print("[VAR] remaining rows omitted:",len(geometry["rows"])-20,flush=True)
             # Retained proposals are not certified ground contacts. Never let
             # their internal UNKNOWN or legacy verdict escape as an actual call.
             for e in events:
