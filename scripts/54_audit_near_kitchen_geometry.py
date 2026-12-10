@@ -31,7 +31,7 @@ def net_reference(h):
     return line.tolist()
 
 
-def measure(image,h,edges,scale):
+def measure(image,h,edges,scale,local_contrast=False):
     # Both segments are independently remeasured, not extended from baseline.
     gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY).astype(np.float32)
     sat=cv2.cvtColor(image,cv2.COLOR_BGR2HSV)[:,:,1]
@@ -42,6 +42,12 @@ def measure(image,h,edges,scale):
     out={};reasons={}
     for name,(a,b) in segments.items():
         e=fit_edges(gray,sat,a,b,scale,min_length=30)
+        if local_contrast:
+            if e is not None:e['method']='V1'
+            else:
+                from pickvar.line_edges_local import fit_edges_local
+                e=fit_edges_local(gray,sat,a,b,scale,min_length=30)
+                if e is not None:e['method']='V2'
         if e is None:out[name]=None;reasons[name]="insufficient_paint";continue
         if not edges.get(name):out[name]=None;reasons[name]="missing_service_edge";continue
         old=edges[name]["negative_edge"]["line"]
