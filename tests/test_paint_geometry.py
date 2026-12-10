@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from pickvar.paint_geometry import stable_binary_code,service_geometry,select_snapshot,far_projection
+from pickvar.paint_geometry import stable_binary_code,service_geometry,select_snapshot,far_projection,public_landing_estimates
 from pickvar.court import COURT_W,COURT_L
 
 
@@ -31,6 +31,18 @@ class PaintGeometryTests(unittest.TestCase):
     def test_far_rotation(self):
         h=np.asarray(far_projection({"H":np.eye(3).tolist()})["H"])
         np.testing.assert_allclose(h@np.array([COURT_W,COURT_L,1]),[0,0,1])
+
+    def test_public_binary_estimates(self):
+        events=[dict(type="bounce",frame=f,frame_exact=float(f),t=f/30,source="test",
+                     proposal_status=status,ground_contact="unconfirmed",verdict="UNKNOWN")
+                for f,status in ((1,"retained"),(2,"retained"),(3,"deferred"),(4,"retained"))]
+        rows=[dict(frame=f,source="test",contact=[10,20],geometry={"geometric_status":label},
+                   sensitivity={"3":label,"5":label,"8":label},diagnostic_binary_code=code)
+              for f,label,code in ((1,"IN",1),(2,"OUT",2),(3,"IN",1),(4,"CLOSE",1))]
+        output=public_landing_estimates(events,{"rows":rows})
+        self.assertEqual([(e["frame"],e["decision_code"],e["verdict"]) for e in output],[(1,1,"IN"),(2,2,"OUT")])
+        self.assertTrue(all(e["estimated"] and e["ground_contact"]=="unconfirmed" for e in output))
+        self.assertEqual(events[0]["verdict"],"UNKNOWN")
 
 
 if __name__=="__main__":unittest.main()

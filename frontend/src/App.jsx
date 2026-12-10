@@ -173,7 +173,7 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
   canvas.dataset.callTime=visibleCall ? String(visibleCall.ground_time ?? visibleCall.t) : "";
   if (visibleCall) {
     const call={...visibleCall,estimated:visibleCall.estimated ?? (visibleCall.needs_review || visibleCall.line_call_confidence === "estimated")};
-    const label=call.verdict === "REVIEW" ? "XEM LẠI" : call.verdict;
+    const label=call.result_kind==='single_camera_estimate' ? `${call.decision_code} — ${call.verdict} (ước lượng)` : call.verdict === "REVIEW" ? "XEM LẠI" : call.verdict;
     context.font=`700 ${14*ratio}px system-ui, sans-serif`;
     const badgeWidth=context.measureText(label).width+16*ratio;
     const badgeY=offsetY+video.videoHeight*fit-60*ratio;
@@ -408,6 +408,12 @@ function App() {
 
   function exportResult() {
     if (!result) return;
+    if(result.meta?.binary_upload){
+      // This is an explicit user-requested JSON export only.
+      const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:"application/json"}));
+      const anchor=document.createElement("a");anchor.href=url;anchor.download="result.json";anchor.click();
+      window.setTimeout(()=>URL.revokeObjectURL(url),1000);return;
+    }
     const calls=new Map();
     for(const e of result.events || []) {
       if(e.type!=='bounce' || !['confirmed','estimated'].includes(e.ground_contact) || !e.verdict)continue;
@@ -468,7 +474,8 @@ function App() {
   }
 
   const nearCourtStatus = result?.meta?.near_court_status ?? job?.near_court_status;
-  const allLandingCalls=result?.events?.filter(event=>(event.type==='bounce' && ['confirmed','estimated'].includes(event.ground_contact)) && event.verdict) ?? liveEvents.filter(e=>e.type==='bounce' && e.verdict) ?? [];
+  const binaryUpload=!!(result?.meta?.binary_upload || job?.binary_upload);
+  const allLandingCalls=binaryUpload ? (result?.landing_estimates || []).filter(e=>[1,2].includes(e.decision_code) && (e.verdict==='IN' || e.verdict==='OUT')) : (result?.events?.filter(event=>(event.type==='bounce' && ['confirmed','estimated'].includes(event.ground_contact)) && event.verdict) ?? liveEvents.filter(e=>e.type==='bounce' && e.verdict) ?? []);
   const videoLandingCalls=job?.transport==='frames' ? mergeLandingDisplays(allLandingCalls,liveLandingDisplays(liveEvents,eventArrivals.current,mediaTime,streamClient.current?.epoch)) : allLandingCalls;
   const nearCalls=[...videoLandingCalls].filter(e=>job?.transport!=='frames' && result || (e.ground_time ?? e.t)<=mediaTime+.005).reverse();
   const effectiveCamera=result?.camera || job?.effective_camera;
@@ -609,18 +616,19 @@ function App() {
           <article className="panel near-court-panel">
             <div className="panel-heading compact-heading">
               <div><h2>Bóng chạm sàn · IN/OUT tự động</h2><p>Nhận diện điểm nảy và đối chiếu đường biên sân</p></div>
-              <span className="map-badge">{(nearCourtStatus?.scope || (effectiveCamera==='top' ? 'full' : 'near'))==='full' ? 'TOÀN SÂN' : 'NỬA SÂN GẦN'}</span>
+              <span className="map-badge">{binaryUpload ? 'TOÀN SÂN · ƯỚC LƯỢNG' : (nearCourtStatus?.scope || (effectiveCamera==='top' ? 'full' : 'near'))==='full' ? 'TOÀN SÂN' : 'NỬA SÂN GẦN'}</span>
             </div>
             <p className="near-court-status">{nearCourtStatus?.message || "Kết quả xuất hiện từ các khung đang phát."}</p>
-            {effectiveCamera==='side' && nearCourtStatus?.scope!=='full' && <p className="near-court-status">Vùng xét: từ lưới đến đường cuối sân gần camera, gồm kitchen.</p>}
+            {!binaryUpload && effectiveCamera==='side' && nearCourtStatus?.scope!=='full' && <p className="near-court-status">Vùng xét: từ lưới đến đường cuối sân gần camera, gồm kitchen.</p>}
             {nearCalls.length ? <div className="near-call-list">{nearCalls.map((event,index) => (
               <button type="button" className="near-call-event" key={`${event.frame}-${index}`} onClick={()=>openLandingReview(event.ground_time ?? event.t)}>
-                <strong className={`call-verdict call-${event.verdict.toLowerCase()}`}>{event.verdict}</strong>
-                <span>{landingReason(event.rule_reason)}{event.needs_review ? ' · Cần xem lại' : ''}<small> · VAR 0.25×</small></span>
+                <strong className={`call-verdict call-${event.verdict.toLowerCase()}`}>{binaryUpload ? `${event.decision_code} — ${event.verdict}` : event.verdict}</strong>
+                <span>{landingReason(event.rule_reason)}{binaryUpload ? ' · Ước lượng' : event.needs_review ? ' · Cần xem lại' : ''}<small> · VAR 0.25×</small></span>
                 <time>{formatTime(event.ground_time ?? event.t)}</time>
               </button>
             ))}</div> : <p className="near-court-empty">Chưa phát hiện điểm nảy có đủ quỹ đạo và hình sân để đưa ra IN/OUT.</p>}
-            <p className="near-court-status">IN/OUT là đánh giá tự động từ video. Bấm vào pha bóng để kiểm tra ở 0.25×. Bóng còn đang bay không được tính là chạm sân.</p>
+            <p className="near-court-status">{binaryUpload ? '1 = IN, 2 = OUT. Đây là ước lượng từ một camera, không phải xác nhận điểm chạm chính thức. Tình huống thiếu bằng chứng không phát hành kết quả.' : 'IN/OUT là đánh giá tự động từ video. Bấm vào pha bóng để kiểm tra ở 0.25×. Bóng còn đang bay không được tính là chạm sân.'}</p>
+            {binaryUpload && job?.state==='completed' && <p className="near-court-status">Ứng viên chưa đủ hình học: {result?.meta?.without_binary_estimate ?? 0}</p>}
           </article>
 
 

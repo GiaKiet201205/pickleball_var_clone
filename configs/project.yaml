@@ -80,6 +80,7 @@ analyze:
   pose_imgsz: 960
   pose_conf: 0.5                    # tăng từ 0.4 -> 0.5 để giảm bắt nhầm người/vật ở nền
   pose_stride: 6 # chỉ chạy nhận diện người mỗi 6 frame; bóng vẫn chạy mỗi frame
+  web_binary_estimates: true # upload batch: measured full-court binary estimates; no official calls
   batch_use_pose: true # giữ hỗ trợ lọc bóng bị che; false để đo tốc độ ball-only
   stream_pose_interval_s: 0.20
   player:

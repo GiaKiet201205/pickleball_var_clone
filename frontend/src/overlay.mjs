@@ -77,7 +77,7 @@ export function stampEventArrivals(events,history,mediaTime,epoch) {
 }
 
 export function visibleLineCall(events,time,{live=false,epoch}={}) {
-  const eligible=events.filter(e=>e.type==='bounce' && ['confirmed','estimated'].includes(e.ground_contact) && e.verdict && time>=(e.ground_time??e.t));
+  const eligible=events.filter(e=>e.type==='bounce' && (['confirmed','estimated'].includes(e.ground_contact) || (e.result_kind==='single_camera_estimate' && ((e.decision_code===1 && e.verdict==='IN') || (e.decision_code===2 && e.verdict==='OUT')))) && e.verdict && time>=(e.ground_time??e.t));
   return eligible.filter(e=>{
     const actual=e.ground_time??e.t;
     const receipt=live && e.display_epoch===epoch ? e.display_received_time : null;

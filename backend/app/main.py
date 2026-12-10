@@ -412,8 +412,16 @@ def _run_analysis(
         cfg['analyze'].setdefault('player', {})['player_count'] = 2 if mode == 'singles' else 4
         cfg['analyze']['reuse_calibration'] = False
         cfg['analyze']['write_preview'] = False
+        binary_upload=bool(cfg['analyze'].get('web_binary_estimates',True))
+        if binary_upload:
+            # Batch only: use the validated experimental stages; live streaming
+            # remains on its separate legacy path.
+            cfg['analyze'].update(bounce_v81_experimental=True,bounce_v82_experimental=True,
+                track_backfill_experimental=True,near_paint_experimental=True,
+                near_paint_hybrid_experimental=True,contact_proxy_experimental=True,
+                full_court_geometry_experimental=True,batch_use_pose=True)
         _update_job(job_id, state="processing", stage="Đang phân tích video", progress=5,
-                    live_summary={"total_hits": 0, "total_bounces": 0, "players": []})
+                    binary_upload=binary_upload,live_summary={"total_hits": 0, "total_bounces": 0, "players": []})
         raw = deque()
         recent_frames = deque()
         near_projections = {}
@@ -541,7 +549,13 @@ def _run_analysis(
                 "processed_seconds": round(frame / fps, 2),
                 "live_frame": {"frame": frame, "time": round(frame / fps, 3)},
             }
-            if frame % max(1, round(fps * .5)) < frame_interval:
+            if binary_upload:
+                # Do not emit provisional legacy line calls while the offline
+                # V8.2 + measured-paint stages are still running.
+                changes['ready_through']=annotation['time']
+                changes['analysis_fps']=round((frame+1)/max(.001,time.perf_counter()-live_started),2)
+                changes['source_fps']=fps
+            elif frame % max(1, round(fps * .5)) < frame_interval:
                 summary_players, bounces, hit_events = live_counts.update(
                     raw, observed_players, frame, fps, court, cfg['cameras'][video_meta.get('effective_camera',camera)]['view'],
                     cfg, label_history, tracked_frames, near_projections,analysis_spans,mode=mode,
@@ -576,6 +590,18 @@ def _run_analysis(
         check_cancelled()
         players, events, heatmap = _player_summary(result, mode, label_history)
         bounces = [event for event in events if event["type"] == "bounce" and event.get('ground_contact') in ('confirmed','estimated')]
+        landing_estimates=[]
+        if binary_upload:
+            from pickvar.paint_geometry import public_landing_estimates
+            geometry=result["full_court_geometry"]
+            landing_estimates=public_landing_estimates(result["events"],geometry)
+            result["meta"]["binary_upload"]=True
+            result["meta"]["landing_estimate_counts"]={str(code):sum(e["decision_code"]==code for e in landing_estimates) for code in (1,2)}
+            result["meta"]["without_binary_estimate"]=geometry["withheld_count"]
+            # Retained proposals are not certified ground contacts. Never let
+            # their internal UNKNOWN or legacy verdict escape as an actual call.
+            for e in events:
+                for key in ("verdict","spatial_verdict","final","candidate"):e.pop(key,None)
         # Publish cleaned ball coordinates on the original per-frame time grid.
         final_ball = {point['f']: point for point in result['ball']}
         call_frames={}
@@ -627,6 +653,7 @@ def _run_analysis(
                 "heatmap": heatmap,
                 "heatmap_space": ('court_meters' if result['meta']['calibrated'] else 'normalized_court') if heatmap else 'unavailable',
                 "events": events,
+                **({"landing_estimates":landing_estimates} if binary_upload else {}),
                 "annotations": annotations,
             },
             _analysis=review_analysis,
@@ -825,6 +852,8 @@ def review_bounce(job_id: str,review: BounceReview):
         if job is None:raise HTTPException(404,'Không tìm thấy phiên phân tích.')
         if job.get('state')!='completed' or '_analysis' not in job:raise HTTPException(409,'Chờ phân tích hoàn tất trước khi xác nhận.')
         raw=job['_analysis']
+        if raw['meta'].get('binary_upload'):
+            raise HTTPException(409,'Chế độ một camera chỉ cung cấp kết quả ước lượng; chưa hỗ trợ sửa phán quyết qua API cũ.')
         first_frame=raw['meta'].get('first_frame',0)
         if not math.isfinite(review.frame) or not first_frame<=review.frame<first_frame+raw['meta']['n_frames_processed']:
             raise HTTPException(422,'Thời điểm không hợp lệ.')

@@ -100,6 +100,9 @@ def main():
                   "| code:",row.get("diagnostic_binary_code"),"| bands:",row["sensitivity"])
         print("Estimated binary candidates:",result["diagnostic_binary_counts"])
         print("Without binary estimate:",result["withheld_count"])
+        from pickvar.paint_geometry import public_landing_estimates
+        public=public_landing_estimates(run["bounce_v81"]["retained"],result)
+        print("Web binary estimates:",[(e["frame"],e["decision_code"],e["verdict"]) for e in public])
         print("Official calls: none. No output written.")
         return
     if a.review is None:p.error("--review required unless --pipeline-replay is selected")

@@ -364,3 +364,28 @@ def estimate_retained_geometry(video,events,proxies,snapshots,meta,check=None):
     counts=Counter(r["diagnostic_binary_code"] for r in rows if "diagnostic_binary_code" in r)
     return dict(rows=rows,diagnostic_binary_counts=dict(counts),withheld_count=sum("diagnostic_binary_code" not in r for r in rows),
                 review_only=True,estimated=True,note="Conditional single-camera geometry; no official bounce calls.")
+
+
+def public_landing_estimates(events,geometry_result):
+    """Expose binary *estimates*, not confirmed bounces or official calls.
+
+    Never use manual labels, legacy verdicts, deferred proposals or ambiguous
+    geometry to fill missing codes. Keep the original ground evidence intact.
+    """
+    rows={(int(row["frame"]),row["source"]):row for row in geometry_result["rows"]}
+    result=[]
+    for e in events:
+        if e.get("type")!="bounce" or e.get("proposal_status")!="retained":continue
+        row=rows.get((int(e["frame"]),e["source"]))
+        if row is None:continue
+        code=stable_binary_code("retained",row["geometry"]["geometric_status"],row["sensitivity"])
+        if code is None or row.get("diagnostic_binary_code")!=code or row.get("contact") is None:continue
+        verdict="IN" if code==1 else "OUT"
+        result.append(dict(type="bounce",frame=int(e["frame"]),frame_exact=float(e["frame_exact"]),
+            t=float(e["t"]),image_xy=row["contact"],source=e["source"],scene_id=e.get("scene_id"),
+            verdict=verdict,decision_code=code,estimated=True,needs_review=True,
+            review_only=True,ground_contact=e.get("ground_contact","unconfirmed"),
+            result_kind="single_camera_estimate",court_half=row["geometry"].get("court_half"),
+            rule_reason="inside_court" if code==1 else "outside_court",
+            line_call_confidence="estimated"))
+    return sorted(result,key=lambda e:e["frame_exact"])
