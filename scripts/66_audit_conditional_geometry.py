@@ -84,7 +84,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--report",required=True,type=Path)
     p.add_argument("--review",required=True,type=Path)
-    p.add_argument("--deferred-audit",required=True,type=Path)
+    p.add_argument("--deferred-audit",type=Path,help="Optional cached deferred evidence; omit for retained-only audits")
     p.add_argument("--output",type=Path)
     p.add_argument("--view",action="store_true")
     p.add_argument("--frames",nargs="+",type=int,help="Only audit these candidate frames")
@@ -93,9 +93,9 @@ def main():
     a=p.parse_args()
     if a.no_write and a.output is not None:p.error("Use either --no-write or --output")
     if not a.no_write and a.output is None:p.error("--output is required unless --no-write is set")
-    if a.output is not None and a.output.resolve() in {x.resolve() for x in (a.report,a.review,a.deferred_audit)}:p.error("Separate output required")
+    if a.output is not None and a.output.resolve() in {x.resolve() for x in (a.report,a.review,a.deferred_audit) if x is not None}:p.error("Separate output required")
     report=json.loads(a.report.read_text());review=json.loads(a.review.read_text())
-    audit=json.loads(a.deferred_audit.read_text())
+    audit=json.loads(a.deferred_audit.read_text()) if a.deferred_audit is not None else {"rows":[]}
     run=report["pipeline"]["unfiltered"];meta=run["meta"]
     video=Path(report["video"]).expanduser().resolve()
     w,h=int(meta["width"]),int(meta["height"]);scale=max(w,h)/1280.
@@ -103,7 +103,9 @@ def main():
         raise SystemExit("Review/source mismatch")
     lo,hi=review["review_start"],review["review_end"]
     proposals=run["bounce_v81"]
-    events=[e for e in proposals["retained"]+proposals["deferred"] if lo<=e["frame"]<=hi]
+    selected_proposals=proposals["retained"]+(proposals.get("deferred",[]) if a.deferred_audit is not None else [])
+    events=[e for e in selected_proposals if lo<=e["frame"]<=hi]
+    print("Proposal scope:", "retained + deferred" if a.deferred_audit is not None else "retained only",flush=True)
     # Retained contacts are already saved. Deferred contacts are from the
     # independent exact-frame audit. Never turn either into ground proof.
     retained={int(q["frame"]):q for q in run["contact_proxy"]["rows"]}
@@ -257,15 +259,37 @@ def main():
                     if key in (ord("d"),32):break
     finally:cap.release();cv2.destroyAllWindows()
     raw_counts=Counter(row["geometry"]["geometric_status"] for row in rows)
+    # Diagnostic geometry candidates only. No manual mark is used to choose a
+    # code. Agreement across illustrative bands does not establish ground proof.
+    codes={"IN":1,"OUT":2}
+    binary_candidates=Counter()
+    binary_aligned=Counter()
+    binary_comparisons=Counter()
+    for row in rows:
+        status=row["geometry"]["geometric_status"]
+        if (row["proposal_status"]=="retained" and status in codes
+                and set(row["sensitivity"].values())=={status}):
+            code=codes[status]
+            row["diagnostic_binary_code"]=code
+            binary_candidates[code]+=1
+            if row.get("visual_review")=="aligned":binary_aligned[code]+=1
+            manual_status=row["manual_geometry"]["geometric_status"]
+            if manual_status in codes:
+                binary_comparisons[(code,codes[manual_status])]+=1
     for row in rows:
         row["reviewed_geometric_status"]=reviewed_status(row)
     counts=Counter(row["reviewed_geometric_status"] for row in rows)
     out=dict(video=str(video),rows=rows,conditional_counts=dict(counts),raw_conditional_counts=dict(raw_counts),
              official_verdict_counts={},withheld_count=len(rows),
+             diagnostic_binary_counts=dict(binary_candidates),diagnostic_binary_aligned_counts=dict(binary_aligned),
              bands_px=bands,full_court_experimental=a.full_court,review_only=True,note="Conditional proxy geometry is not proof of bounce. Pixel bands are illustrative, not validated uncertainty. Inferred edges are display-only and no deferred proposal is promoted. Row verdict UNKNOWN is an internal audit sentinel, not an issued call.")
     print("Raw conditional geometry:",dict(raw_counts))
     print("Visually reviewed conditional geometry:",dict(counts))
     print("Visual review:",[(r["frame"],r.get("visual_review")) for r in rows])
+    print("Stable binary geometry candidates (not calls; 1=IN, 2=OUT):",dict(binary_candidates))
+    print("Visually aligned binary geometry candidates:",dict(binary_aligned))
+    print("Candidate/manual geometry comparison:",dict(binary_comparisons))
+    print("Binary candidate frames:",[(r["frame"],r["diagnostic_binary_code"]) for r in rows if "diagnostic_binary_code" in r])
     print("Official verdicts:",out["official_verdict_counts"],"| withheld:",len(rows))
     if a.no_write:
         print("No output written.")
