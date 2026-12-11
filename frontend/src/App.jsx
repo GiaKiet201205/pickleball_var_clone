@@ -192,15 +192,10 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
     }
     if(call.image_xy){
       const x=offsetX+call.image_xy[0]*fit,y=offsetY+call.image_xy[1]*fit;
-      if(call.result_kind==='trajectory_exit_estimate'){
-        context.save();context.beginPath();context.arc(x,y,8*ratio,0,Math.PI*2);
-        context.setLineDash([3*ratio,3*ratio]);context.strokeStyle=markColor;context.lineWidth=2.5*ratio;context.stroke();context.restore();
-        return;
-      }
-      // Solid colored landing dot: actual estimated contact, not last-seen flight.
-      context.save();context.beginPath();context.arc(x,y,6*ratio,0,Math.PI*2);
-      context.fillStyle=markColor;context.fill();context.strokeStyle="#fff";
-      context.lineWidth=1.5*ratio;context.stroke();context.restore();
+      // Preserve the original cross marker for both landing and exit estimates.
+      context.save();context.beginPath();context.moveTo(x-4*ratio,y);context.lineTo(x+4*ratio,y);
+      context.moveTo(x,y-4*ratio);context.lineTo(x,y+4*ratio);
+      context.strokeStyle=markColor;context.lineWidth=ratio;context.stroke();context.restore();
     }
   }
 
