@@ -57,7 +57,7 @@ def estimate_bottom(event,measured,boxes,scale):
                 timing_offset_frames=float(event.get("frame_exact",event["frame"]))-int(event["frame"]))
 
 
-def fitted_support(event,track,spans,fps,scale,*,diagnostics=None):
+def fitted_support(event,track,spans,fps,scale,*,diagnostics=None,weak_floor=None,anchor_conf=.10):
     """Recover only a retained fitted floor proposal with measured legs."""
     def blocked(reason):
         if diagnostics is not None:diagnostics["reason"]=reason
@@ -72,16 +72,20 @@ def fitted_support(event,track,spans,fps,scale,*,diagnostics=None):
     exact=float(fit["contact_frame"])
     if not math.isfinite(exact) or abs(exact-f)>.75 or math.dist(center,target)>2*scale:return blocked("fit_event_mismatch")
     fs=fit["support_frames"];left,right=fit["bracket_frames"]
-    if len(fs) not in (4,6) or sorted(set(fs))!=fs or left!=fs[len(fs)//2-1] or right!=fs[len(fs)//2]:return blocked("invalid_fit_support")
+    if len(fs)<4 or sorted(set(fs))!=fs or left not in fs or right not in fs:return blocked("invalid_fit_support")
+    split=fs.index(right)
+    if split<2 or len(fs)-split<2 or fs[split-1]!=left:return blocked("invalid_fit_support")
     if not left<exact<right or right-left>min(4,max(2,round(fps*.12))):return blocked("bracket_frame_gap")
     if any(k not in track for k in fs) or len({track[k].get("seg") for k in fs})!=1:return blocked("missing_or_split_track")
     if not any(s["start"]<=fs[0] and fs[-1]<=s["end"] and s.get("scene_id")==event.get("scene_id") for s in spans):return blocked("scene_mismatch")
-    if any(track[k].get("state")!="det" or track[k].get("conf",0)<.15 for k in fs):return blocked("weak_support_confidence")
+    from .bounce_gap import support_confidence_tier
+    tier=support_confidence_tier([track[k] for k in fs[:split]],[track[k] for k in fs[split:]],weak_floor,anchor_conf)
+    if tier is None:return blocked("weak_support_confidence")
     times=[float(track[k].get("t",k/fps)) for k in fs]
     if not np.isfinite(times).all() or min(np.diff(times))<=0 or max(np.diff(times))>.15:return blocked("support_time_gap")
     residual=float(fit["fit_residual_px"]);mismatch=float(fit["leg_mismatch_px"])
     if not all(math.isfinite(v) and 0<=v<=2.5*scale for v in (residual,mismatch)):return blocked("fit_residual_or_mismatch")
-    return fit
+    return dict(fit,support_tier=tier) if tier=="box_recheck_required" else fit
 
 
 def fitted_bottom(event,fit,track,cache,scale):
@@ -89,28 +93,31 @@ def fitted_bottom(event,fit,track,cache,scale):
     fabricated detection. The extra margin is illustrative, not calibrated."""
     if fit is None:return None
     left,right=fit["bracket_frames"]
-    offsets=[]
-    for f in (left,right):
+    weak=fit.get("support_tier")=="box_recheck_required"
+    offsets={}
+    for f in (fit["support_frames"] if weak else (left,right)):
         p=track[f]
         sample=dict(frame=f,source=event["source"],image_xy=[p["x"],p["y"]])
         q=estimate_bottom(sample,p,cache.get(f,[]),scale)
         if q["status"]!="proxy":return None
         x1,y1,x2,y2=q["bbox"]
-        offsets.append((y2-y1)/2)
-    lo,hi=min(offsets),max(offsets)
+        offsets[f]=(y2-y1)/2
+    lo,hi=min(offsets.values()),max(offsets.values())
     if lo<=0 or hi/lo>1.5:return None
     exact=float(fit["contact_frame"])
     alpha=(exact-left)/(right-left)
-    radius=offsets[0]*(1-alpha)+offsets[1]*alpha
+    radius=offsets[left]*(1-alpha)+offsets[right]*alpha
     center=fit["center_image_xy"]
     point=[float(center[0]),float(center[1]+radius)]
-    margin=float(hi+abs(offsets[1]-offsets[0])+fit["fit_residual_px"]+fit["leg_mismatch_px"]*.5+scale)
+    margin=float(hi+(hi-lo)+fit["fit_residual_px"]+fit["leg_mismatch_px"]*.5+scale)
+    if weak:margin+=hi+scale
     return dict(status="fitted_proxy",method="bracketed_bbox_fitted_bottom",contact_image_xy=point,
                 fit_support_frames=fit["support_frames"],bracket_frames=[left,right],
-                contact_frame=exact,extra_margin_px=margin,estimated=True)
+                contact_frame=exact,extra_margin_px=margin,estimated=True,
+                support_tier=fit.get("support_tier","strong"))
 
 
-def estimate_contacts(video,events,ball,detector,width,height,check=None,*,fps=None,spans=None,recover_fitted=False):
+def estimate_contacts(video,events,ball,detector,width,height,check=None,*,fps=None,spans=None,recover_fitted=False,weak_floor=None,anchor_conf=.10):
     check=check or (lambda:None)
     scale=max(width,height)/1280.
     track={int(b["f"]):b for b in ball if b.get("state")=="det"}
@@ -121,11 +128,11 @@ def estimate_contacts(video,events,ball,detector,width,height,check=None,*,fps=N
         for e in events:
             if int(e["frame"]) in track:continue
             detail={}
-            fit=fitted_support(e,track,spans,fps,scale,diagnostics=detail)
+            fit=fitted_support(e,track,spans,fps,scale,diagnostics=detail,weak_floor=weak_floor,anchor_conf=anchor_conf)
             recovery_diagnostics[(int(e["frame"]),e["source"])]=detail
             if fit is not None:
                 recover[(int(e["frame"]),e["source"])]=fit
-                wanted.update(fit["bracket_frames"])
+                wanted.update(fit["support_frames"] if fit.get("support_tier")=="box_recheck_required" else fit["bracket_frames"])
     cache={}
     if wanted:
         cap=cv2.VideoCapture(str(video))

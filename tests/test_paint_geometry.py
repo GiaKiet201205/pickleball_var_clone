@@ -126,5 +126,43 @@ class PaintGeometryTests(unittest.TestCase):
         self.assertEqual(detail["reason"],"weak_support_confidence")
         self.assertEqual(timed_gap_turns(track,spans,28.768451675466007,1.),[])
 
+    def test_weak_fit_requires_all_support_boxes(self):
+        from pickvar.contact_proxy import fitted_support,fitted_bottom
+        track={f:dict(f=f,x=50+f,y=40,seg=1,state="det",conf=c,t=f/30)
+               for f,c in ((7,.12),(8,.07),(10,.08),(11,.13))}
+        fit=dict(center_image_xy=[59,45],contact_frame=9.,
+                 support_frames=[7,8,10,11],bracket_frames=[8,10],
+                 fit_residual_px=.5,leg_mismatch_px=.5)
+        e=dict(source="fitted_side_floor",proposal_status="retained",frame=9,frame_exact=9.,
+               image_xy=[59,45],scene_id=1,original_ground_evidence="measured_flight_break",measured_fit=fit)
+        spans=[dict(start=0,end=20,scene_id=1)]
+        self.assertIsNone(fitted_support(e,track,spans,30,1.))
+        recovered=fitted_support(e,track,spans,30,1.,weak_floor=.05,anchor_conf=.10)
+        self.assertEqual(recovered["support_tier"],"box_recheck_required")
+        cache={f:[dict(box=[p["x"]-2,38,p["x"]+2,42],center=[p["x"],40],
+                       clipped=False,conf=p["conf"],origin="full")] for f,p in track.items()}
+        self.assertIsNone(fitted_bottom(e,recovered,track,{8:cache[8],10:cache[10]},1.))
+        result=fitted_bottom(e,recovered,track,cache,1.)
+        self.assertEqual(result["status"],"fitted_proxy")
+        self.assertGreater(result["extra_margin_px"],fitted_bottom(e,fit,track,cache,1.)["extra_margin_px"])
+        track[7]["conf"]=.08
+        self.assertIsNone(fitted_support(e,track,spans,30,1.,weak_floor=.05,anchor_conf=.10))
+
+    def test_refined_fit_metadata_stays_aligned(self):
+        from unittest.mock import patch
+        from pickvar.contact_localization import refine_bounce_locations
+        fit=dict(center_image_xy=[60,45],contact_frame=9.2,contact_time=.31,
+                 support_frames=[5,6,7,8,10,11,12],bracket_frames=[8,10],
+                 fit_residual_px=.4,leg_mismatch_px=.5,
+                 localization_method="measured_two_leg_intersection")
+        event=dict(type="bounce",source="fitted_side_floor",frame=9,frame_exact=9.,
+                   image_xy=[50,35],ground_contact="estimated",measured_fit={"old":True})
+        with patch("pickvar.contact_localization.fit_contact_center",return_value=fit):
+            refined=refine_bounce_locations([event],[],30,"side")[0]
+        self.assertEqual(refined["measured_fit"]["center_image_xy"],refined["image_xy"])
+        self.assertEqual(refined["measured_fit"]["contact_frame"],refined["frame_exact"])
+        self.assertEqual(refined["measured_fit"]["support_frames"],fit["support_frames"])
+        self.assertEqual(event["measured_fit"],{"old":True})
+
 
 if __name__=="__main__":unittest.main()

@@ -62,7 +62,24 @@ def weak_exit(event,track,scale):
 
 
 
-def timed_gap_turns(track,spans,fps,scale):
+def support_confidence_tier(before,after,weak_floor=None,anchor_conf=.10):
+    """A low-score track is only eligible for further measured-box checks.
+    Each leg must contain an acquisition-quality anchor. Never accept
+    predicted samples or scores below the configured tracker floor.
+    """
+    if not before or not after:return None
+    points=before+after
+    if any(p.get("state")!="det" for p in points):return None
+    scores=[float(p.get("conf",0)) for p in points]
+    if not all(math.isfinite(c) and 0<=c<=1 for c in scores):return None
+    if min(scores)>=.15:return "strong"
+    if weak_floor is None or not 0<weak_floor<=anchor_conf<=1:return None
+    if min(scores)<weak_floor:return None
+    if max(scores[:len(before)])<anchor_conf or max(scores[len(before):])<anchor_conf:return None
+    return "box_recheck_required"
+
+
+def timed_gap_turns(track,spans,fps,scale,*,weak_floor=None,anchor_conf=.10):
     """Strong measured down/up turn straddling one or two missing frames.
     Use presentation times, not frame-index velocities. No labels or
     extrapolation beyond the two bracketing observations.
@@ -78,7 +95,9 @@ def timed_gap_turns(track,spans,fps,scale):
             if any(b-a!=1 for a,b in zip(fs[:2],fs[1:3])) or any(b-a!=1 for a,b in zip(fs[3:5],fs[4:])):continue
             pts=[track[k] for k in fs]
             seg=pts[0].get("seg")
-            if seg is None or any(p.get("seg")!=seg or p.get("conf",0)<.15 for p in pts):continue
+            if seg is None or any(p.get("seg")!=seg for p in pts):continue
+            tier=support_confidence_tier(pts[:3],pts[3:],weak_floor,anchor_conf)
+            if tier is None:continue
             if any(k in track and track[k].get("seg")!=seg for k in range(left+1,right)):continue
             if any(p.get("t") is None for p in pts):continue
             times=np.array([p["t"] for p in pts],float)

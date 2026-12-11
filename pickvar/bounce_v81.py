@@ -525,7 +525,7 @@ def _review_event(e,spans,fps,status,reason=None):
     return out
 
 
-def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,pose_model,device=None,check=None,gap_experimental=False,timed_gap_experimental=False):
+def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,pose_model,device=None,check=None,gap_experimental=False,timed_gap_experimental=False,weak_support_floor=None,weak_anchor_conf=.10):
     """Run exact-frame pose for candidate frames and preserve deferred items separately."""
     check=check or (lambda:None)
     scale=max(width,height)/1280.
@@ -547,7 +547,7 @@ def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,po
         gap_candidates=gap_turns(track,spans,scale)
         if timed_gap_experimental:
             from .bounce_gap import timed_gap_turns
-            timed_candidates=timed_gap_turns(track,spans,fps,scale)
+            timed_candidates=timed_gap_turns(track,spans,fps,scale,weak_floor=weak_support_floor,anchor_conf=weak_anchor_conf)
     wanted={int(e["frame"]) for e in merged+recovered+refined+gap_candidates+timed_candidates}
     pose_cache={}
     if wanted:

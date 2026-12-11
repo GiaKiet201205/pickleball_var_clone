@@ -54,6 +54,8 @@ def fit_contact_center(ball, frame, fps):
                              contact_frame=float(np.interp(at,t,frames)),
                              contact_time=float(at+base),
                              fit_residual_px=rms,leg_mismatch_px=miss,
+                             support_frames=[int(v) for v in frames],
+                             bracket_frames=[int(frames[i-1]),int(frames[i])],
                              localization_method='measured_two_leg_intersection'))
     return best[1] if best else None
 
@@ -69,6 +71,12 @@ def refine_bounce_locations(events, ball, fps, view):
             fit=fit_contact_center(ball,e['frame_exact'],fps)
             if fit is not None:
                 e.update(fit)
+                if e.get("measured_fit") is not None:
+                    # Replace old fit evidence together with the refined
+                    # center and timestamp; don't pair two different fits.
+                    e["measured_fit"]={k:fit[k] for k in
+                        ("center_image_xy","contact_frame","support_frames","bracket_frames",
+                         "fit_residual_px","leg_mismatch_px")}
                 e.update(image_xy=fit['center_image_xy'],ground_frame=fit['contact_frame'],
                          ground_time=fit['contact_time'],frame_exact=fit['contact_frame'],
                          frame=round(fit['contact_frame']),t=fit['contact_time'],

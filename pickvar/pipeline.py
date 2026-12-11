@@ -425,7 +425,9 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         tick=time.perf_counter()
         v81_result=analyze_candidates(video,events,ball,v81_raw,analysis_spans,v81_court,
             fps,info['width'],info['height'],pose.pose_model,device,check,gap_experimental=v82_enabled,
-            timed_gap_experimental=full_geometry_enabled)
+            timed_gap_experimental=full_geometry_enabled,
+            weak_support_floor=max(float(acfg["ball_conf"]),float(acfg["tracker"].get("min_candidate_conf",0))) if full_geometry_enabled else None,
+            weak_anchor_conf=max(float(acfg["ball_conf"]),float(acfg["tracker"].get("acquire_min_conf",.10))))
         timing['bounce_v81'] += time.perf_counter()-tick
         # Only retained proposals enter the experimental event stream. Deferred
         # items stay available for manual review in bounce_v81; no line verdicts.
@@ -437,7 +439,9 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         from .contact_proxy import estimate_contacts
         tick=time.perf_counter()
         contact_result=estimate_contacts(video,v81_result["retained"],ball,detector,info["width"],info["height"],check,
-            fps=fps,spans=analysis_spans,recover_fitted=full_geometry_enabled)
+            fps=fps,spans=analysis_spans,recover_fitted=full_geometry_enabled,
+            weak_floor=max(float(acfg["ball_conf"]),float(acfg["tracker"].get("min_candidate_conf",0))) if full_geometry_enabled else None,
+            anchor_conf=max(float(acfg["ball_conf"]),float(acfg["tracker"].get("acquire_min_conf",.10))))
         timing["contact_proxy"]+=time.perf_counter()-tick
         observations["contact_proxy_frames"]=contact_result["inference_frames"]
         observations["contact_proxy_available"]=sum(r["status"]=="proxy" for r in contact_result["rows"])
