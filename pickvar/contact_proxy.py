@@ -57,27 +57,30 @@ def estimate_bottom(event,measured,boxes,scale):
                 timing_offset_frames=float(event.get("frame_exact",event["frame"]))-int(event["frame"]))
 
 
-def fitted_support(event,track,spans,fps,scale):
+def fitted_support(event,track,spans,fps,scale,*,diagnostics=None):
     """Recover only a retained fitted floor proposal with measured legs."""
-    if event.get("source")!="fitted_side_floor" or event.get("proposal_status")!="retained":return None
-    if event.get("original_ground_evidence")!="measured_flight_break":return None
+    def blocked(reason):
+        if diagnostics is not None:diagnostics["reason"]=reason
+        return None
+    if event.get("source") not in ("fitted_side_floor","timed_gap_floor") or event.get("proposal_status")!="retained":return blocked("not_retained_fit")
+    if event.get("original_ground_evidence")!="measured_flight_break":return blocked("missing_flight_evidence")
     fit=event.get("measured_fit")
-    if not fit:return None
+    if not fit:return blocked("missing_fit_metadata")
     f=float(event["frame_exact"]);center=np.asarray(fit["center_image_xy"],float)
     target=np.asarray(event["image_xy"],float)
-    if center.shape!=(2,) or target.shape!=(2,) or not np.isfinite(center).all() or not np.isfinite(target).all():return None
+    if center.shape!=(2,) or target.shape!=(2,) or not np.isfinite(center).all() or not np.isfinite(target).all():return blocked("invalid_fit_center")
     exact=float(fit["contact_frame"])
-    if not math.isfinite(exact) or abs(exact-f)>.75 or math.dist(center,target)>2*scale:return None
+    if not math.isfinite(exact) or abs(exact-f)>.75 or math.dist(center,target)>2*scale:return blocked("fit_event_mismatch")
     fs=fit["support_frames"];left,right=fit["bracket_frames"]
-    if len(fs) not in (4,6) or sorted(set(fs))!=fs or left!=fs[len(fs)//2-1] or right!=fs[len(fs)//2]:return None
-    if not left<exact<right or right-left>min(4,max(2,round(fps*.12))):return None
-    if any(k not in track for k in fs) or len({track[k].get("seg") for k in fs})!=1:return None
-    if not any(s["start"]<=fs[0] and fs[-1]<=s["end"] and s.get("scene_id")==event.get("scene_id") for s in spans):return None
-    if any(track[k].get("state")!="det" or track[k].get("conf",0)<.15 for k in fs):return None
+    if len(fs) not in (4,6) or sorted(set(fs))!=fs or left!=fs[len(fs)//2-1] or right!=fs[len(fs)//2]:return blocked("invalid_fit_support")
+    if not left<exact<right or right-left>min(4,max(2,round(fps*.12))):return blocked("bracket_frame_gap")
+    if any(k not in track for k in fs) or len({track[k].get("seg") for k in fs})!=1:return blocked("missing_or_split_track")
+    if not any(s["start"]<=fs[0] and fs[-1]<=s["end"] and s.get("scene_id")==event.get("scene_id") for s in spans):return blocked("scene_mismatch")
+    if any(track[k].get("state")!="det" or track[k].get("conf",0)<.15 for k in fs):return blocked("weak_support_confidence")
     times=[float(track[k].get("t",k/fps)) for k in fs]
-    if not np.isfinite(times).all() or min(np.diff(times))<=0 or max(np.diff(times))>.15:return None
+    if not np.isfinite(times).all() or min(np.diff(times))<=0 or max(np.diff(times))>.15:return blocked("support_time_gap")
     residual=float(fit["fit_residual_px"]);mismatch=float(fit["leg_mismatch_px"])
-    if not all(math.isfinite(v) and 0<=v<=2.5*scale for v in (residual,mismatch)):return None
+    if not all(math.isfinite(v) and 0<=v<=2.5*scale for v in (residual,mismatch)):return blocked("fit_residual_or_mismatch")
     return fit
 
 
@@ -112,12 +115,14 @@ def estimate_contacts(video,events,ball,detector,width,height,check=None,*,fps=N
     scale=max(width,height)/1280.
     track={int(b["f"]):b for b in ball if b.get("state")=="det"}
     wanted={int(e["frame"]) for e in events if int(e["frame"]) in track}
-    recover={}
+    recover={};recovery_diagnostics={}
     if recover_fitted:
         if fps is None or fps<=0 or spans is None:raise ValueError("Fitted contact requires fps and scene spans")
         for e in events:
             if int(e["frame"]) in track:continue
-            fit=fitted_support(e,track,spans,fps,scale)
+            detail={}
+            fit=fitted_support(e,track,spans,fps,scale,diagnostics=detail)
+            recovery_diagnostics[(int(e["frame"]),e["source"])]=detail
             if fit is not None:
                 recover[(int(e["frame"]),e["source"])]=fit
                 wanted.update(fit["bracket_frames"])
@@ -138,14 +143,14 @@ def estimate_contacts(video,events,ball,detector,width,height,check=None,*,fps=N
     for e in events:
         f=int(e["frame"])
         row=estimate_bottom(e,track.get(f),cache.get(f,[]),scale)
-        if row["status"]=="no_measured_center" and recover_fitted and e["source"]=="fitted_side_floor":
+        if row["status"]=="no_measured_center" and recover_fitted and e["source"] in ("fitted_side_floor","timed_gap_floor"):
             fit=recover.get((f,e["source"]))
             restored=fitted_bottom(e,fit,track,cache,scale)
             if restored is not None:
                 x,y=restored["contact_image_xy"]
                 if 0<=x<width and 0<=y<height:row.update(restored)
             if row["status"]=="no_measured_center":
-                row["recovery_reason"]="fit_support_unavailable" if fit is None else "bracket_bbox_unavailable"
+                row["recovery_reason"]=recovery_diagnostics.get((f,e["source"]),{}).get("reason","fit_support_unavailable") if fit is None else "bracket_bbox_unavailable"
         rows.append(row)
     return dict(method="bbox_bottom",review_only=True,inference_frames=len(wanted),rows=rows,
                 note="Integer-frame bbox bottom is a proxy, not confirmed physical ground contact or IN/OUT.")

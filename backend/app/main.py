@@ -622,6 +622,8 @@ def _run_analysis(
             print("[VAR] observations:",result["meta"].get("contact_observations",{}),flush=True)
             print("[VAR] landing diagnostics:",diagnostic,flush=True)
             print("[VAR] IN/OUT:",result["meta"]["landing_estimate_counts"],flush=True)
+            gap_audit=result["bounce_v81"].get("gap_audit",{})
+            print("[VAR] timed gap:",{k:v for k,v in gap_audit.items() if k.startswith("timed_")},flush=True)
             for row in geometry["rows"][:20]:
                 print("[VAR] frame",row["frame"],"source",row["source"],"proxy",row["proxy_status"],
                     "snapshot",row["snapshot_frame"],"geometry",row["geometry"]["geometric_status"],

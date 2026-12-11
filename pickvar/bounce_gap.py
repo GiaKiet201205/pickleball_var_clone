@@ -60,3 +60,61 @@ def weak_exit(event,track,scale):
                 velocity_px_frame=np.round(v,3).tolist(),reason="isolated_weak_abrupt_exit",review_only=True)
 
 
+
+
+def timed_gap_turns(track,spans,fps,scale):
+    """Strong measured down/up turn straddling one or two missing frames.
+    Use presentation times, not frame-index velocities. No labels or
+    extrapolation beyond the two bracketing observations.
+    """
+    out=[]
+    for span in spans:
+        lo,hi=span["start"],span["end"]
+        measured=sorted(k for k,p in track.items() if lo<=k<=hi and p.get("state")=="det")
+        for i in range(2,len(measured)-3):
+            fs=measured[i-2:i+4]
+            left,right=fs[2:4]
+            if right-left not in (2,3):continue
+            if any(b-a!=1 for a,b in zip(fs[:2],fs[1:3])) or any(b-a!=1 for a,b in zip(fs[3:5],fs[4:])):continue
+            pts=[track[k] for k in fs]
+            seg=pts[0].get("seg")
+            if seg is None or any(p.get("seg")!=seg or p.get("conf",0)<.15 for p in pts):continue
+            if any(k in track and track[k].get("seg")!=seg for k in range(left+1,right)):continue
+            if any(p.get("t") is None for p in pts):continue
+            times=np.array([p["t"] for p in pts],float)
+            z=np.array([[p["x"],p["y"]] for p in pts],float)
+            if not np.isfinite(times).all() or not np.isfinite(z).all():continue
+            dt=np.diff(times)
+            if min(dt)<=0 or dt[2]>.15 or max(dt[[0,1,3,4]])>.10 or times[-1]-times[0]>.35:continue
+            ts=(times-times[2])*fps
+            a=np.polyfit(ts[:3],z[:3],1);b=np.polyfit(ts[3:],z[3:],1)
+            vin,vout=a[0],b[0]
+            speed=float(np.linalg.norm(vin))
+            if not 2*scale<=vin[1]<=45*scale or not -45*scale<=vout[1]<=-.8*scale:continue
+            if max(speed,float(np.linalg.norm(vout)))>45*scale or not .2<=-vout[1]/vin[1]<=1.5:continue
+            if abs(vin[0]-vout[0])>max(3*scale,.4*speed):continue
+            # Require both directly observed legs to agree in y direction.
+            if min(np.diff(z[:3,1]))<=0 or max(np.diff(z[3:,1]))>=0:continue
+            dv=vin-vout
+            at=-float((a[1]-b[1])@dv)/max(float(dv@dv),1e-9)
+            if not 0<at<ts[3]:continue
+            pin,pout=a[1]+vin*at,b[1]+vout*at
+            miss=float(np.linalg.norm(pin-pout))
+            residual=np.vstack([ts[:3,None]*vin+a[1]-z[:3],ts[3:,None]*vout+b[1]-z[3:]])
+            rms=float(np.sqrt(np.mean(np.sum(residual**2,axis=1))))
+            if miss>2.5*scale or rms>2.5*scale:continue
+            smooth=np.column_stack([np.polyval(np.polyfit(ts,z[:,j],2),ts) for j in (0,1)])
+            smooth_rms=float(np.sqrt(np.mean(np.sum((smooth-z)**2,axis=1))))
+            if smooth_rms<=rms*1.3+.5*scale:continue
+            exact=float(np.interp(at,ts,fs))
+            f=round(exact)
+            if not left<f<right:continue
+            center=((pin+pout)/2).tolist()
+            out.append(dict(type="bounce",frame=f,frame_exact=exact,t=float(times[2]+at/fps),
+                source="timed_gap_floor",image_xy=center,ground_contact="estimated",
+                ground_evidence="measured_flight_break",evidence_frames=fs,
+                measured_fit=dict(center_image_xy=center,contact_frame=exact,
+                    support_frames=fs,bracket_frames=[left,right],
+                    fit_residual_px=rms,leg_mismatch_px=miss),
+                review_only=True))
+    return out

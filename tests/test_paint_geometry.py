@@ -99,5 +99,30 @@ class PaintGeometryTests(unittest.TestCase):
         track[10]["seg"]=2
         self.assertIsNone(fitted_support(e,track,spans,30,1.))
 
+    def test_timed_gap_turn_irregular_samples(self):
+        from pickvar.bounce_gap import timed_gap_turns
+        from pickvar.contact_proxy import fitted_support
+        # Regression from supplied trajectory; confidence is synthetic.
+        samples=[(476,17.625,570.83,354.58),(477,17.656,569.58,366.25),
+                 (478,17.694,566.67,378.75),(481,17.817,559.6,393.2),
+                 (482,17.840,558.33,388.33),(483,17.861,556.,384.6)]
+        track={f:dict(f=f,t=t,x=x,y=y,seg=10,state="det",conf=.8) for f,t,x,y in samples}
+        spans=[dict(start=470,end=490,scene_id=1)]
+        rows=timed_gap_turns(track,spans,28.768451675466007,1.)
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]["frame"],480)
+        self.assertAlmostEqual(rows[0]["frame_exact"],479.71,places=2)
+        np.testing.assert_allclose(rows[0]["image_xy"],[563.34,403.46],atol=.05)
+        e=dict(rows[0],proposal_status="retained",scene_id=1,
+               original_ground_evidence="measured_flight_break")
+        self.assertIsNotNone(fitted_support(e,track,spans,28.768451675466007,1.))
+        track[481]["seg"]=11
+        self.assertEqual(timed_gap_turns(track,spans,28.768451675466007,1.),[])
+        track[481]["seg"]=10;track[478]["conf"]=.1
+        detail={}
+        self.assertIsNone(fitted_support(e,track,spans,28.768451675466007,1.,diagnostics=detail))
+        self.assertEqual(detail["reason"],"weak_support_confidence")
+        self.assertEqual(timed_gap_turns(track,spans,28.768451675466007,1.),[])
+
 
 if __name__=="__main__":unittest.main()

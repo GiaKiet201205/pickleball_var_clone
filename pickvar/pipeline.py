@@ -424,7 +424,8 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         from .bounce_v81 import analyze_candidates
         tick=time.perf_counter()
         v81_result=analyze_candidates(video,events,ball,v81_raw,analysis_spans,v81_court,
-            fps,info['width'],info['height'],pose.pose_model,device,check,gap_experimental=v82_enabled)
+            fps,info['width'],info['height'],pose.pose_model,device,check,gap_experimental=v82_enabled,
+            timed_gap_experimental=full_geometry_enabled)
         timing['bounce_v81'] += time.perf_counter()-tick
         # Only retained proposals enter the experimental event stream. Deferred
         # items stay available for manual review in bounce_v81; no line verdicts.
