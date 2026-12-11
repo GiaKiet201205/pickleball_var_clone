@@ -596,6 +596,9 @@ def _run_analysis(
             from pickvar.paint_geometry import public_landing_estimates
             geometry=result["full_court_geometry"]
             landing_estimates=public_landing_estimates(result["events"],geometry)
+            trajectory_exits=result.get("trajectory_exits",[])
+            result["meta"]["trajectory_exit_count"]=len(trajectory_exits)
+            print("[VAR] OUT trajectory (inferred, no ground contact):",[(e["frame"],round(e["t"],3)) for e in trajectory_exits],flush=True)
             from pickvar.occluded_bounce import public_occluded_markers
             occluded_markers=public_occluded_markers(result.get("bounce_v81",{}),landing_estimates)
             result["meta"]["occluded_review_count"]=len(occluded_markers)
@@ -690,7 +693,7 @@ def _run_analysis(
                 "heatmap": heatmap,
                 "heatmap_space": ('court_meters' if result['meta']['calibrated'] else 'normalized_court') if heatmap else 'unavailable',
                 "events": events,
-                **({"landing_estimates":landing_estimates,"occluded_bounces":occluded_markers} if binary_upload else {}),
+                **({"landing_estimates":landing_estimates,"occluded_bounces":occluded_markers,"trajectory_exits":trajectory_exits} if binary_upload else {}),
                 "annotations": annotations,
             },
             _analysis=review_analysis,

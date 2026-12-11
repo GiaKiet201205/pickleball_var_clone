@@ -77,7 +77,7 @@ export function stampEventArrivals(events,history,mediaTime,epoch) {
 }
 
 export function visibleLineCall(events,time,{live=false,epoch}={}) {
-  const eligible=events.filter(e=>e.type==='bounce' && (['confirmed','estimated'].includes(e.ground_contact) || e.result_kind==='occluded_contact_estimate' || (e.result_kind==='single_camera_estimate' && ((e.decision_code===1 && e.verdict==='IN') || (e.decision_code===2 && e.verdict==='OUT')))) && e.verdict && time>=(e.ground_time??e.t));
+  const eligible=events.filter(e=>(e.type==='trajectory_exit' && e.result_kind==='trajectory_exit_estimate' && e.decision_code===2 && e.verdict==='OUT' && time>=e.t) || (e.type==='bounce' && (['confirmed','estimated'].includes(e.ground_contact) || e.result_kind==='occluded_contact_estimate' || (e.result_kind==='single_camera_estimate' && ((e.decision_code===1 && e.verdict==='IN') || (e.decision_code===2 && e.verdict==='OUT')))) && e.verdict && time>=(e.ground_time??e.t)));
   return eligible.filter(e=>{
     const actual=e.ground_time??e.t;
     const receipt=live && e.display_epoch===epoch ? e.display_received_time : null;
@@ -113,6 +113,7 @@ export function mergeOccludedReviewMarkers(calls, markers = []) {
 }
 
 export function landingCallLabel(call) {
+  if (call.result_kind === 'trajectory_exit_estimate') return '2 — OUT (suy đoán quỹ đạo)';
   if (call.result_kind === 'occluded_contact_estimate') return 'CÓ THỂ CHẠM SÀN — BỊ CHE';
   if (call.occluded) return `${call.verdict} — BỊ CHE (ước lượng)`;
   if (call.result_kind === 'single_camera_estimate') return `${call.decision_code} — ${call.verdict} (ước lượng)`;

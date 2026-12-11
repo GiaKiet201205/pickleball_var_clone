@@ -18,7 +18,7 @@ function formatTime(seconds) {
 }
 
 function landingReason(reason) {
-  return ({two_partners_hit:'Hai đồng đội cùng đánh bóng trong một lần trả',separate_double_hit:'Chạm bóng hai lần bằng hai động tác tách rời',possible_double_hit:'Cần kiểm tra hai lần chạm có cùng một động tác liên tục không',inside_court:'Trong sân hoặc chạm vạch',outside_court:'Ngoài đường biên',
+  return ({two_partners_hit:'Hai đồng đội cùng đánh bóng trong một lần trả',separate_double_hit:'Chạm bóng hai lần bằng hai động tác tách rời',possible_double_hit:'Cần kiểm tra hai lần chạm có cùng một động tác liên tục không',inside_court:'Trong sân hoặc chạm vạch',outside_court:'Ngoài đường biên',trajectory_exit:'Quỹ đạo rời sân · Không thấy điểm chạm',
     serve_kitchen:'Lỗi giao bóng: vào vùng hoặc chạm vạch kitchen',
     wrong_service_court:'Lỗi giao bóng: sai ô chéo đối diện',
     ball_landed_on_hitter_side:'Bóng chưa sang sân đối phương',
@@ -181,8 +181,21 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
     context.fillRect(offsetX+10*ratio,badgeY,badgeWidth,24*ratio);
     context.fillStyle=call.verdict === "IN" ? "#76e0a0" : call.verdict === "OUT" ? "#ff8d86" : "#ffd072";
     context.fillText(label,offsetX+18*ratio,badgeY+16*ratio);
+    for(const edge of call.paint_edges || []){
+      for(const [key,color] of [['inner','#c855f7'],['outer','#fb923c']]){
+        const pts=edge[key];if(!pts || pts.length!==2)continue;
+        context.beginPath();context.moveTo(offsetX+pts[0][0]*fit,offsetY+pts[0][1]*fit);
+        context.lineTo(offsetX+pts[1][0]*fit,offsetY+pts[1][1]*fit);
+        context.strokeStyle=color;context.lineWidth=2*ratio;context.stroke();
+      }
+    }
     if(call.image_xy){
       const x=offsetX+call.image_xy[0]*fit,y=offsetY+call.image_xy[1]*fit;
+      if(call.result_kind==='trajectory_exit_estimate'){
+        context.save();context.beginPath();context.arc(x,y,8*ratio,0,Math.PI*2);
+        context.setLineDash([3*ratio,3*ratio]);context.strokeStyle='#ff8d86';context.stroke();context.restore();
+        return;
+      }
       context.beginPath();context.moveTo(x-4*ratio,y);context.lineTo(x+4*ratio,y);
       context.moveTo(x,y-4*ratio);context.lineTo(x,y+4*ratio);
       context.strokeStyle=context.fillStyle;context.lineWidth=ratio;context.stroke();
@@ -476,7 +489,7 @@ function App() {
   const nearCourtStatus = result?.meta?.near_court_status ?? job?.near_court_status;
   const binaryUpload=!!(result?.meta?.binary_upload || job?.binary_upload);
   const baseLandingCalls=binaryUpload ? (result?.landing_estimates || []).filter(e=>[1,2].includes(e.decision_code) && (e.verdict==='IN' || e.verdict==='OUT')) : (result?.events?.filter(event=>(event.type==='bounce' && ['confirmed','estimated'].includes(event.ground_contact)) && event.verdict) ?? liveEvents.filter(e=>e.type==='bounce' && e.verdict) ?? []);
-  const allLandingCalls=mergeOccludedReviewMarkers(baseLandingCalls,result?.occluded_bounces || []);
+  const allLandingCalls=[...mergeOccludedReviewMarkers(baseLandingCalls,result?.occluded_bounces || []),...(binaryUpload ? result?.trajectory_exits || [] : [])].sort((a,b)=>a.t-b.t);
   const videoLandingCalls=job?.transport==='frames' ? mergeLandingDisplays(allLandingCalls,liveLandingDisplays(liveEvents,eventArrivals.current,mediaTime,streamClient.current?.epoch)) : allLandingCalls;
   const nearCalls=[...videoLandingCalls].filter(e=>job?.transport!=='frames' && result || (e.ground_time ?? e.t)<=mediaTime+.005).reverse();
   const effectiveCamera=result?.camera || job?.effective_camera;
@@ -629,7 +642,7 @@ function App() {
               </button>
             ))}</div> : <p className="near-court-empty">Chưa phát hiện điểm nảy có đủ quỹ đạo và hình sân để đưa ra IN/OUT.</p>}
             <p className="near-court-status">{binaryUpload ? '1 = IN, 2 = OUT. Đây là ước lượng từ một camera, không phải xác nhận điểm chạm chính thức. Tình huống thiếu bằng chứng không phát hành kết quả.' : 'IN/OUT là đánh giá tự động từ video. Bấm vào pha bóng để kiểm tra ở 0.25×. Bóng còn đang bay không được tính là chạm sân.'}</p>
-            {binaryUpload && job?.state==='completed' && result?.meta?.landing_diagnostics && <p className="near-court-status">Ứng viên nảy: {result.meta.landing_diagnostics.retained} · Tạm hoãn: {result.meta.landing_diagnostics.deferred} · Có điểm chạm ước lượng: {result.meta.landing_diagnostics.measured_contact + (result.meta.landing_diagnostics.fitted_contact ?? 0)} · Có IN/OUT: {result.meta.landing_diagnostics.published}</p>}
+            {binaryUpload && job?.state==='completed' && result?.meta?.landing_diagnostics && <p className="near-court-status">Ứng viên nảy: {result.meta.landing_diagnostics.retained} · Tạm hoãn: {result.meta.landing_diagnostics.deferred} · Có điểm chạm ước lượng: {result.meta.landing_diagnostics.measured_contact + (result.meta.landing_diagnostics.fitted_contact ?? 0)} · Có IN/OUT: {result.meta.landing_diagnostics.published} · OUT suy đoán: {result.meta.trajectory_exit_count ?? 0}</p>}
             {binaryUpload && job?.state==='completed' && <p className="near-court-status">Ứng viên chưa đủ hình học: {result?.meta?.without_binary_estimate ?? 0}</p>}
           </article>
 

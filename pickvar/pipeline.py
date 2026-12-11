@@ -447,7 +447,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         observations["contact_proxy_frames"]=contact_result["inference_frames"]
         observations["contact_proxy_available"]=sum(r["status"]=="proxy" for r in contact_result["rows"])
         observations["contact_fitted_proxy_available"]=sum(r["status"]=="fitted_proxy" for r in contact_result["rows"])
-    full_geometry_result=None
+    full_geometry_result=None;exit_estimates=[]
     if full_geometry_enabled:
         from .paint_geometry import estimate_retained_geometry
         tick=time.perf_counter()
@@ -456,6 +456,9 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
             base_snapshots=near.history if near is not None else None)
         timing["full_court_geometry"]+=time.perf_counter()-tick
         observations["binary_geometry_estimates"]=sum(full_geometry_result["diagnostic_binary_counts"].values())
+        from .line_call_extensions import trajectory_exits
+        exit_estimates=trajectory_exits(ball,analysis_spans,paint_history,v81_result["retained"],fps,info["width"],info["height"])
+        observations["trajectory_exit_estimates"]=len(exit_estimates)
     elapsed = time.perf_counter()-started
     return {
         "meta": {"cam": cam, "view": view, "video": str(video), "fps": fps, "width": info["width"],
@@ -475,6 +478,6 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         **({'bounce_v81':v81_result} if v81_result is not None else {}),
         **({'track_backfill':backfill_result} if backfill_result is not None else {}),
         **({'contact_proxy':contact_result} if contact_result is not None else {}),
-        **({'full_court_geometry':full_geometry_result} if full_geometry_result is not None else {}),
+        **({'full_court_geometry':full_geometry_result,'trajectory_exits':exit_estimates} if full_geometry_result is not None else {}),
         **({'near_paint':dict(version='hybrid-1' if paint_hybrid else '1',review_only=True,reference='paint_center',snapshots=paint_history)} if paint_enabled else {}),
     }

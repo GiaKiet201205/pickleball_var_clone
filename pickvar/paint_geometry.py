@@ -469,9 +469,22 @@ def estimate_retained_geometry(video,events,proxies,snapshots,meta,check=None,ba
             result=classify_point(data,point,bands[1]+extra,scale,valid=projection is not None)
             sensitivity={str(b):classify_point(data,point,b+extra,scale,valid=projection is not None)["geometric_status"] for b in bands}
             code=stable_binary_code("retained",result["geometric_status"],sensitivity)
+            original=None
+            if code is None and result["geometric_status"] in ("IN","OUT","CLOSE"):
+                from .line_call_extensions import precision_geometry
+                precision=precision_geometry(data,projection,point,proxy,scale)
+                if precision is not None and precision["geometric_status"] in ("IN","OUT"):
+                    # Never reverse any explicit old band vote.
+                    label=precision["geometric_status"]
+                    if not (set(sensitivity.values()) & ({"IN","OUT"}-{label})):
+                        original=dict(geometry=result,sensitivity=sensitivity)
+                        result=precision
+                        sensitivity={str(b):label for b in bands}
+                        code=1 if label=="IN" else 2
             row=dict(frame=f,source=e["source"],snapshot_frame=k,contact=point,proxy_status=proxy_status,
                      geometry=result,sensitivity=sensitivity,estimated=True,review_only=True,
                      contact_method=proxy.get("method"),extra_margin_px=extra)
+            if original is not None:row["original_geometry_audit"]=original
             if proxy.get("recovery_reason"):row["recovery_reason"]=proxy["recovery_reason"]
             if "outer_measurement" in data:row["outer_measurement"]=data["outer_measurement"]
             if code is not None:row["diagnostic_binary_code"]=code
@@ -514,6 +527,7 @@ def public_landing_estimates(events,geometry_result):
             review_only=True,ground_contact=e.get("ground_contact","unconfirmed"),
             result_kind="single_camera_estimate",court_half=row["geometry"].get("court_half"),
             contact_method=row.get("contact_method"),
+            decision_method=row["geometry"]["reason"],paint_edges=row["geometry"].get("paint_edges",[]),
             rule_reason="inside_court" if code==1 else "outside_court",
             line_call_confidence="estimated",
             **({"occluded":True,"contact_interval_frames":e.get("contact_interval_frames"),
