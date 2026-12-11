@@ -613,16 +613,17 @@ def _run_analysis(
                 if (row["frame"],row["source"]) in published:continue
                 status=row["geometry"]["geometric_status"]
                 reason=row["geometry"]["reason"]
-                if row["proxy_status"] not in ("proxy","fitted_proxy"):reason="proxy:"+row["proxy_status"]
+                if row["proxy_status"] not in ("proxy","fitted_proxy","bounded_proxy"):reason="proxy:"+row["proxy_status"]
                 elif status=="CLOSE":reason="close_to_boundary"
                 elif status in ("IN","OUT") and "diagnostic_binary_code" not in row:reason="band_disagreement"
                 elif "diagnostic_binary_code" in row:reason="publication_mismatch"
                 blocked[reason]+=1
             if len(retained)>len(geometry["rows"]):blocked["missing_geometry_row"]+=len(retained)-len(geometry["rows"])
             diagnostic=dict(retained=len(retained),deferred=len(deferred),
-                measured_contact=sum(row["proxy_status"]=="proxy" for row in geometry["rows"]),
+                measured_contact=sum(row["proxy_status"] in ("proxy","bounded_proxy") for row in geometry["rows"]),
                 fitted_contact=sum(row["proxy_status"]=="fitted_proxy" for row in geometry["rows"]),
                 geometry_rows=len(geometry["rows"]),published=len(landing_estimates),
+                same_frame_rechecks=sum(row.get("projection_recovery")=="same_frame_paint_recheck" for row in geometry["rows"]),
                 blocked=dict(blocked),deferred_reasons=dict(Counter(e.get("review_reason","unspecified") for e in deferred)))
             result["meta"]["landing_diagnostics"]=diagnostic
             print("[VAR] observations:",result["meta"].get("contact_observations",{}),flush=True)

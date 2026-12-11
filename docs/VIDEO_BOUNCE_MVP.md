@@ -309,3 +309,49 @@ IN/OUT. `outputs/occlusion_review/screenshot_marked.mp4` is a local example.
 This is a verified hypothesis/display path, not an independently labeled accuracy
 measurement. Regression coverage includes this measured trajectory, cross-scene
 rejection, prediction rejection, observed-hit veto, and uncertain box proxies.
+
+## Web upload: visible IN/OUT floor contacts beyond the boundary
+
+`analyze.rally_bounce_recovery: true` adds the same measured linear/curved impulse
+proposals for the court and its visible runoff. Three measured points per leg
+and confidence anchors remain required; predictions and scene cuts cannot supply
+flight evidence. Existing hand/paddle/airborne checks still run. Outside-only
+objects need observed association with the main court during the preceding two
+seconds of the same track; this prevents promoting a neighbouring court's ball.
+An unverified new outside flight is not published as OUT merely because a fresh
+court detector later becomes available.
+
+Geometry now distinguishes the evidence required for IN and OUT. A complete
+valid interior is needed to establish IN. A directly measured outer boundary can
+establish OUT when all available measurements of that boundary agree that the
+contact lies beyond the uncertainty bands. Other hidden sidelines or a missing
+kitchen line do not invalidate that particular boundary proof. Missing paint,
+conflicting seeds, close calls and uncertain contact regions still withhold a
+binary label. Neither the homography nor disappearance alone proves OUT.
+
+If the scheduled court snapshot is missing/stale or has unsupported paint, the
+geometry stage can reacquire the court and remeasure paint on the impact frame
+itself. Fresh measurements must agree with the accepted main view and cannot
+reverse explicit contradictory band votes. `projection_recovery` records this
+path and `landing_diagnostics.same_frame_rechecks` counts it.
+
+When matching neural ball boxes disagree only on size, `bounded_proxy` preserves
+all plausible box-bottom positions with `contact_bounds_px` and an extra pixel
+margin. It does not pick one box size as truth. An IN/OUT decision must remain
+stable after that margin is included. Local precision shortcuts are unavailable
+for a bounded proxy. Missing, clipped, mismatched or invalid boxes still withhold
+contact coordinates.
+
+The web overlay draws a solid green cross/ring for an IN contact estimate and a
+solid red cross/ring for an OUT contact estimate at the original event time and
+source coordinates. A dashed ring for a trajectory-exit estimate marks LAST
+SEEN; it is not a floor-contact cross. A landing outside the camera view cannot
+have its actual impact frame/position measured from that video.
+
+A local replay of cached measured flight around frames 3030–3114 of
+`validation.mp4`, with renewed pose, box and same-frame paint inference, exports
+an IN estimate at 3044 and OUT estimates at 3070, 3087, 3100 and 3109.
+`outputs/out_contact_review/actual_in_out_marked.mp4` and `actual_out_analysis.json`
+contain the example and evidence. This is a development example, not manually
+labeled IN/OUT accuracy or a certified line decision. Old analysis jobs need to
+be analyzed again to pick up the new pipeline.

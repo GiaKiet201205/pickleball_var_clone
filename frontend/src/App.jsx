@@ -192,10 +192,15 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
     }
     if(call.image_xy){
       const x=offsetX+call.image_xy[0]*fit,y=offsetY+call.image_xy[1]*fit;
-      // Preserve the original cross marker for both landing and exit estimates.
-      context.save();context.beginPath();context.moveTo(x-4*ratio,y);context.lineTo(x+4*ratio,y);
-      context.moveTo(x,y-4*ratio);context.lineTo(x,y+4*ratio);
-      context.strokeStyle=markColor;context.lineWidth=ratio;context.stroke();context.restore();
+      context.save();context.strokeStyle=markColor;context.lineWidth=2*ratio;
+      context.beginPath();context.arc(x,y,9*ratio,0,Math.PI*2);
+      if(call.type==='trajectory_exit')context.setLineDash([4*ratio,3*ratio]);
+      context.stroke();
+      if(call.type!=='trajectory_exit'){
+        context.beginPath();context.moveTo(x-7*ratio,y);context.lineTo(x+7*ratio,y);
+        context.moveTo(x,y-7*ratio);context.lineTo(x,y+7*ratio);context.stroke();
+      }
+      context.restore();
     }
   }
 

@@ -271,6 +271,9 @@ def select_snapshot(snapshots,keys,spans,frame,fps):
 
 OUTER_NAMES=("far_baseline","right","near_baseline","left")
 OUTER_RECOVERY_REASONS=("missing_measured_edges","edge_extension_not_supported")
+OUTSIDE_RECOVERY_REASONS=OUTER_RECOVERY_REASONS+("inferred_sideline_review_only","near_net_or_far_scope",
+                                              "far_geometry_unavailable","far_net_reference_conflict",
+                                              "net_reference_unavailable")
 
 
 def select_base_projection(snapshots,keys,spans,frame,fps):
@@ -321,17 +324,17 @@ def outer_polygon(edges,seed_corners,scale):
     return dict(lines={name:line.tolist() for name,line in zip(OUTER_NAMES,lines)},corners=corners.tolist())
 
 
-def measure_outer_polygon(image,projection,scale):
+def measure_outer_edges(image,projection,scale):
     """Same-frame V1/V2 measurements of the actual outer painted boundary.
     Unlike service-box geometry, kitchen is not required for rally IN/OUT.
     """
-    if projection is None:return None,[]
+    if projection is None:return None,{}
     try:
         seed=CourtHomography(projection["H"]).court_to_image(
             [[0,COURT_L],[COURT_W,COURT_L],[COURT_W,0],[0,0]])
     except (ValueError,np.linalg.LinAlgError):
-        return None,[]
-    if not np.isfinite(seed).all() or not cv2.isContourConvex(seed.astype(np.float32)):return None,[]
+        return None,{}
+    if not np.isfinite(seed).all() or not cv2.isContourConvex(seed.astype(np.float32)):return None,{}
     gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY).astype(np.float32)
     sat=cv2.cvtColor(image,cv2.COLOR_BGR2HSV)[:,:,1]
     from .line_edges_local import fit_edges_local
@@ -341,8 +344,58 @@ def measure_outer_polygon(image,projection,scale):
         fit=fit_edges(gray,sat,a,b,scale,min_length=30)
         if fit is None:fit=fit_edges_local(gray,sat,a,b,scale,min_length=30)
         edges[name]=fit
-    missing=[name for name in OUTER_NAMES if edges[name] is None]
-    return outer_polygon(edges,seed,scale),missing
+    return seed,edges
+
+
+
+def measure_outer_polygon(image,projection,scale):
+    seed,edges=measure_outer_edges(image,projection,scale)
+    if seed is None:return None,[]
+    return outer_polygon(edges,seed,scale),[name for name in OUTER_NAMES if edges.get(name) is None]
+
+
+def measured_outer_edge_outside(observations,point,band,scale):
+    """OUT needs one directly observed violated boundary; IN needs a closed court.
+
+    Each available seed measurement must agree for the chosen side. Extend a
+    measured line only by a bounded distance, increasing the illustrative margin.
+    This never infers a hidden line from the opposite sideline or kitchen.
+    """
+    p=np.asarray(point,float)
+    if p.shape!=(2,) or not np.isfinite(p).all():return None
+    proofs=[]
+    for index,name in enumerate(OUTER_NAMES):
+        samples=[]
+        for observation in observations:
+            seed=np.asarray(observation['corners'],float);edge=observation['edges'].get(name)
+            if seed.shape!=(4,2) or not np.isfinite(seed).all() or not edge:continue
+            item=edge.get('negative_edge',{})
+            line=np.asarray(item.get('line'),float);ends=np.asarray(item.get('endpoints'),float)
+            if line.shape!=(3,) or ends.shape!=(2,2) or not np.isfinite(line).all() or not np.isfinite(ends).all():continue
+            norm=float(np.linalg.norm(line[:2]));v=ends[1]-ends[0];length=float(np.linalg.norm(v))
+            if norm<1e-8 or length<30*scale:continue
+            line=line/norm
+            if distance(line,seed.mean(axis=0))<=0:continue
+            if max(abs(distance(line,seed[index])),abs(distance(line,seed[(index+1)%4])))>max(12.,18*scale):continue
+            rms=float(edge.get('fit_rms_px',float('inf')))
+            if not np.isfinite(rms) or rms<0 or rms>2.2*scale or edge.get('samples',0)<20:continue
+            along=float((p-ends[0])@v/(length*length))
+            if not -.5<=along<=1.5:continue
+            lo,hi=edge.get('sampled_fraction',[.1,.9])
+            if hi-lo<.5:continue
+            extrapolation=max(0.,lo-along,along-hi)*length
+            uncertainty=band+2*rms+.01*extrapolation
+            d=distance(line,p)
+            samples.append(dict(distance_px=d,uncertainty_px=uncertainty,outer=ends.tolist()))
+        if not samples:continue
+        low=min(q['distance_px']-q['uncertainty_px'] for q in samples)
+        high=max(q['distance_px']+q['uncertainty_px'] for q in samples)
+        if high<0:
+            proofs.append((high,dict(geometric_status='OUT',reason='measured_outer_edge_out_review_only',
+                scope='visible_outer_boundary',nearest_limit_edge=name,
+                signed_margin_interval_px=[round(low,3),round(high,3)],review_band_px=band,
+                measured_outline_count=len(samples),paint_edges=[dict(name=name,outer=q['outer']) for q in samples])))
+    return min(proofs,key=lambda q:q[0])[1] if proofs else None
 
 
 def outer_polygon_geometry(polygons,point,band):
@@ -383,14 +436,19 @@ def measure_full_court(image,projection,points,scale,full_court=True,base_projec
         data["far_net"]=net_reference(far_hom)
     # Keep the established path as first choice. Refit a complete outer
     # outline only if it failed for missing edges or short segment support.
-    if full_court and any(_classify_half_point(data,p,b*scale,scale)["reason"] in OUTER_RECOVERY_REASONS
+    if full_court and any(_classify_half_point(data,p,b*scale,scale)["reason"] in OUTSIDE_RECOVERY_REASONS
                           for p in points if p is not None for b in (3,5,8)):
         data["outer_polygons"]=[]
+        data["outer_boundary_observations"]=[]
         data["outer_measurement"]={}
         for label,seed in (("refined",projection),("base",base_projection)):
             if seed is None:continue
-            poly,missing=measure_outer_polygon(image,seed,scale)
+            corners,edges=measure_outer_edges(image,seed,scale)
+            missing=[name for name in OUTER_NAMES if not edges.get(name)]
+            poly=outer_polygon(edges,corners,scale) if corners is not None else None
             data["outer_measurement"][label]=dict(valid=poly is not None,missing=missing)
+            if corners is not None:
+                data["outer_boundary_observations"].append(dict(corners=corners.tolist(),edges=edges))
             if poly is not None:data["outer_polygons"].append(poly)
     return data
 
@@ -415,6 +473,10 @@ def _classify_half_point(data,point,band,scale,full_court=True,valid=True):
 
 def classify_point(data,point,band,scale,full_court=True,valid=True):
     result=_classify_half_point(data,point,band,scale,full_court=full_court,valid=valid)
+    if (full_court and valid and point is not None and result["reason"] in OUTSIDE_RECOVERY_REASONS):
+        outside=measured_outer_edge_outside(data.get("outer_boundary_observations",[]),point,band,scale)
+        if outside is not None:
+            return dict(outside,original_reason=result["reason"],court_half=result.get("court_half"))
     if (full_court and result["reason"] in OUTER_RECOVERY_REASONS
             and data.get("outer_polygons")):
         fallback=outer_polygon_geometry(data["outer_polygons"],point,band)
@@ -429,6 +491,32 @@ def stable_binary_code(proposal_status,status,sensitivity):
     if proposal_status=="retained" and status in ("IN","OUT") and len(sensitivity)==3 and set(sensitivity.values())=={status}:
         return 1 if status=="IN" else 2
     return None
+
+
+def contact_frame_projection(image,reference=None):
+    """Reacquire a search seed on the actual impact frame, then measure paint.
+
+    This repairs stale/missing half-second snapshots, never reuses an old
+    homography as current evidence. Main-view/outline checks still apply.
+    """
+    from .court_detection import detect_court_from_lines
+    from .near_paint_hybrid import hybrid_snapshot
+    detected=detect_court_from_lines(image)
+    if detected is None or detected.supports.get('side_on'):return None,None
+    try:
+        seed=dict(H=detected.projection().H.tolist(),orientation='baseline',geometry_held=False,
+                  source='same_frame_court_search')
+    except (ValueError,cv2.error,np.linalg.LinAlgError):return None,None
+    if reference is not None:
+        world=[[0,COURT_L],[COURT_W,COURT_L],[COURT_W,0],[0,0]]
+        try:
+            old=CourtHomography(reference['H']).court_to_image(world)
+            current=CourtHomography(seed['H']).court_to_image(world)
+        except (ValueError,np.linalg.LinAlgError):return None,None
+        if (not np.isfinite(old).all() or not np.isfinite(current).all() or
+                np.linalg.norm(old-current,axis=1).mean()>.08*np.hypot(*image.shape[:2])):return None,None
+    refined,_=hybrid_snapshot(image,seed)
+    return refined or seed,seed
 
 
 def estimate_retained_geometry(video,events,proxies,snapshots,meta,check=None,base_snapshots=None):
@@ -458,21 +546,37 @@ def estimate_retained_geometry(video,events,proxies,snapshots,meta,check=None,ba
             proxy=by_key.get((f,e["source"]),{})
             if proxy and proxy.get("candidate_image_xy")!=e.get("image_xy"):
                 raise ValueError(f"Contact proxy mismatch: {f}")
-            point=proxy.get("contact_image_xy") if proxy.get("status") in ("proxy","fitted_proxy") else None
-            extra=float(proxy.get("extra_margin_px",0.)) if proxy.get("status")=="fitted_proxy" else 0.
-            if proxy.get("status")=="fitted_proxy" and (not np.isfinite(extra) or extra<=0):point=None;extra=0.
+            point=proxy.get("contact_image_xy") if proxy.get("status") in ("proxy","fitted_proxy","bounded_proxy") else None
+            extra=float(proxy.get("extra_margin_px",0.)) if proxy.get("status") in ("fitted_proxy","bounded_proxy") else 0.
+            if proxy.get("status") in ("fitted_proxy","bounded_proxy") and (not np.isfinite(extra) or extra<=0):point=None;extra=0.
             pairs.append((e,point,proxy,extra))
         base_projection=select_base_projection(base_snaps,base_keys,spans,f,meta["fps"])
         data=measure_full_court(image,projection,[p for _,p,_,_ in pairs],scale,base_projection=base_projection)
-        for e,point,proxy,extra in pairs:
+        old_results=[classify_point(data,point,bands[1]+extra,scale,valid=projection is not None)
+                     for _,point,_,extra in pairs]
+        fresh_projection=None;fresh_data=None
+        if any(point is not None and result["geometric_status"]=="UNKNOWN" and
+               (projection is None or result["reason"] in OUTSIDE_RECOVERY_REASONS)
+               for (_,point,_,_),result in zip(pairs,old_results)):
+            fresh_projection,fresh_base=contact_frame_projection(image,base_projection or projection)
+            if fresh_projection is not None:
+                fresh_data=measure_full_court(image,fresh_projection,[p for _,p,_,_ in pairs],scale,base_projection=fresh_base)
+        for (e,point,proxy,extra),previous in zip(pairs,old_results):
             proxy_status=proxy.get("status","not_audited")
-            result=classify_point(data,point,bands[1]+extra,scale,valid=projection is not None)
-            sensitivity={str(b):classify_point(data,point,b+extra,scale,valid=projection is not None)["geometric_status"] for b in bands}
+            row_data,row_projection,row_frame=data,projection,k
+            if fresh_data is not None and previous["geometric_status"]=="UNKNOWN":
+                fresh=classify_point(fresh_data,point,bands[1]+extra,scale)
+                old_votes={classify_point(data,point,b+extra,scale,valid=projection is not None)["geometric_status"] for b in bands}
+                opposite={"IN","OUT"}-{fresh["geometric_status"]}
+                if fresh["geometric_status"] in ("IN","OUT","CLOSE") and not old_votes.intersection(opposite):
+                    row_data,row_projection,row_frame=fresh_data,fresh_projection,f
+            result=classify_point(row_data,point,bands[1]+extra,scale,valid=row_projection is not None)
+            sensitivity={str(b):classify_point(row_data,point,b+extra,scale,valid=row_projection is not None)["geometric_status"] for b in bands}
             code=stable_binary_code("retained",result["geometric_status"],sensitivity)
             original=None
             if code is None and result["geometric_status"] in ("IN","OUT","CLOSE"):
                 from .line_call_extensions import precision_geometry
-                precision=precision_geometry(data,projection,point,proxy,scale)
+                precision=precision_geometry(row_data,row_projection,point,proxy,scale)
                 if precision is not None and precision["geometric_status"] in ("IN","OUT"):
                     # Never reverse any explicit old band vote.
                     label=precision["geometric_status"]
@@ -480,12 +584,15 @@ def estimate_retained_geometry(video,events,proxies,snapshots,meta,check=None,ba
                         original=dict(geometry=result,sensitivity=sensitivity)
                         result=precision
                         code=1 if label=="IN" else 2
-            row=dict(frame=f,source=e["source"],snapshot_frame=k,contact=point,proxy_status=proxy_status,
+            row=dict(frame=f,source=e["source"],snapshot_frame=row_frame,contact=point,proxy_status=proxy_status,
                      geometry=result,sensitivity=sensitivity,estimated=True,review_only=True,
                      contact_method=proxy.get("method"),extra_margin_px=extra)
+            if row_frame==f and row_data is fresh_data:
+                row["projection_recovery"]="same_frame_paint_recheck"
+                row["previous_geometry"]=previous
             if original is not None:row["original_geometry_audit"]=original
             if proxy.get("recovery_reason"):row["recovery_reason"]=proxy["recovery_reason"]
-            if "outer_measurement" in data:row["outer_measurement"]=data["outer_measurement"]
+            if "outer_measurement" in row_data:row["outer_measurement"]=row_data["outer_measurement"]
             if code is not None:row["diagnostic_binary_code"]=code
             rows.append(row)
     if wanted:
@@ -518,6 +625,8 @@ def public_landing_estimates(events,geometry_result):
         row=rows.get((int(e["frame"]),e["source"]))
         if row is None:continue
         status=row["geometry"]["geometric_status"]
+        if (status=="OUT" and e.get("source")=="measured_rally_floor" and
+                e.get("court_context_verified") is False):continue
         code=stable_binary_code("retained",status,row["sensitivity"])
         if row["geometry"].get("reason")=="paired_paint_local_review_only":
             # Independent local policy; preserve the actual legacy band votes.
@@ -537,7 +646,7 @@ def public_landing_estimates(events,geometry_result):
             review_only=True,ground_contact=e.get("ground_contact","unconfirmed"),
             result_kind="single_camera_estimate",court_half=row["geometry"].get("court_half"),
             contact_method=row.get("contact_method"),
-            decision_method=row["geometry"]["reason"],paint_edges=row["geometry"].get("paint_edges",[]),
+            decision_method=row["geometry"].get("reason","measured_geometry_review_only"),paint_edges=row["geometry"].get("paint_edges",[]),
             rule_reason="inside_court" if code==1 else "outside_court",
             line_call_confidence="estimated",
             **({"occluded":True,"contact_interval_frames":e.get("contact_interval_frames"),

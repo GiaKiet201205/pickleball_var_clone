@@ -7,7 +7,6 @@ import numpy as np
 
 class PlayerTracker:
     """Associate detections globally and bridge short gaps using optical flow.
-
     max_missed counts detector calls, not video frames. Predicted boxes carry
     no anatomical keypoint confidence and expire instead of persisting forever.
     """

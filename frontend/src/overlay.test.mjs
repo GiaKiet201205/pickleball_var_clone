@@ -112,3 +112,14 @@ test('occluded review remains internal; only valid binary decisions appear', () 
  assert.equal(landingCallLabel(exit),'2 — OUT');
  assert.equal(mergeOccludedReviewMarkers([], [{...marker,image_xy:[NaN,3]}]).length,0);
 });
+
+
+test('outside floor contact retains source pixels and appears only at contact time',()=>{
+ const call={type:'bounce',frame:50,frame_exact:50.2,t:1.673,image_xy:[70,250],
+   verdict:'OUT',decision_code:2,ground_contact:'unconfirmed',estimated:true,result_kind:'single_camera_estimate'};
+ assert.equal(visibleLineCall([call],1.6),null);
+ assert.equal(visibleLineCall([call],1.7),call);
+ assert.deepEqual(visibleLineCall([call],1.7).image_xy,[70,250]);
+ assert.equal(visibleLineCall([call],3),null);
+ assert.equal(landingCallLabel(call),'2 — OUT');
+});

@@ -50,7 +50,19 @@ def estimate_bottom(event,measured,boxes,scale):
     if min(w,h)<=0 or max(w,h)/min(w,h)>1.8:
         return dict(row,status="elongated_or_invalid_box")
     if any(abs((q[2]["box"][3]-q[2]["box"][1])-h)>max(2.,h*.35) for q in options[1:]):
-        return dict(row,status="ambiguous_box_size")
+        # Several neural boxes can agree on object identity/center but differ
+        # in size. Preserve their bounded contact region, not a guessed size.
+        valid=[q[2] for q in options if min(q[2]["box"][2]-q[2]["box"][0],q[2]["box"][3]-q[2]["box"][1])>0
+               and max(q[2]["box"][2]-q[2]["box"][0],q[2]["box"][3]-q[2]["box"][1])/
+                   min(q[2]["box"][2]-q[2]["box"][0],q[2]["box"][3]-q[2]["box"][1])<=1.8]
+        if len(valid)!=len(options):return dict(row,status="ambiguous_box_size")
+        bottoms=np.asarray([[q["center"][0],q["box"][3]] for q in valid],float)
+        low,high=bottoms.min(axis=0),bottoms.max(axis=0);point=(low+high)/2
+        margin=float(np.linalg.norm((high-low)/2)+scale)
+        return dict(row,status="bounded_proxy",method="bounded_bbox_bottom",contact_image_xy=point.tolist(),
+                    contact_bounds_px=[low.tolist(),high.tolist()],extra_margin_px=margin,
+                    bbox_options=[q["box"] for q in valid],measured_center=center,
+                    contact_frame=int(event["frame"]),estimated=True)
     return dict(row,status="proxy",contact_image_xy=[b["center"][0],y2],
                 bbox=b["box"],bbox_conf=b["conf"],bbox_origin=b["origin"],
                 measured_center=center,contact_frame=int(event["frame"]),
@@ -62,7 +74,7 @@ def fitted_support(event,track,spans,fps,scale,*,diagnostics=None,weak_floor=Non
     def blocked(reason):
         if diagnostics is not None:diagnostics["reason"]=reason
         return None
-    if event.get("source") not in ("fitted_side_floor","timed_gap_floor","occluded_gap_floor") or event.get("proposal_status")!="retained":return blocked("not_retained_fit")
+    if event.get("source") not in ("fitted_side_floor","timed_gap_floor","occluded_gap_floor","measured_rally_floor") or event.get("proposal_status")!="retained":return blocked("not_retained_fit")
     if event.get("original_ground_evidence")!="measured_flight_break":return blocked("missing_flight_evidence")
     fit=event.get("measured_fit")
     if not fit:return blocked("missing_fit_metadata")
@@ -167,7 +179,7 @@ def estimate_contacts(video,events,ball,detector,width,height,check=None,*,fps=N
     for e in events:
         f=int(e["frame"])
         row=estimate_bottom(e,track.get(f),cache.get(f,[]),scale)
-        if row["status"]=="no_measured_center" and recover_fitted and e["source"] in ("fitted_side_floor","timed_gap_floor","occluded_gap_floor"):
+        if row["status"]=="no_measured_center" and recover_fitted and e["source"] in ("fitted_side_floor","timed_gap_floor","occluded_gap_floor","measured_rally_floor"):
             fit=recover.get((f,e["source"]))
             restored=fitted_bottom(e,fit,track,cache,scale)
             if restored is not None:

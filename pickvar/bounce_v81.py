@@ -553,12 +553,13 @@ def _review_event(e,spans,fps,status,reason=None):
     if e.get("ground_evidence"):out["original_ground_evidence"]=e["ground_evidence"]
     if e.get("ground_contact"):out["original_ground_contact"]=e["ground_contact"]
     for key in ("original_frame","evidence_frames","original_evidence","measured_fit",
-                "occluded","occluded_partial","contact_interval_frames","missing_interval","support_tier","occlusion_review"):
+                "occluded","occluded_partial","contact_interval_frames","missing_interval","support_tier","occlusion_review",
+                "court_context_verified"):
         if key in e:out[key]=e[key]
     return out
 
 
-def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,pose_model,device=None,check=None,gap_experimental=False,timed_gap_experimental=False,weak_support_floor=None,weak_anchor_conf=.10,occluded_gap_experimental=False):
+def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,pose_model,device=None,check=None,gap_experimental=False,timed_gap_experimental=False,weak_support_floor=None,weak_anchor_conf=.10,occluded_gap_experimental=False,rally_recovery=False):
     """Run exact-frame pose for candidate frames and preserve deferred items separately."""
     check=check or (lambda:None)
     scale=max(width,height)/1280.
@@ -572,6 +573,11 @@ def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,po
     dup={id(e) for e in extra if any(e is q for q in combined)
          and duplicate_sparse(e,initial,raw,scale) is not None}
     merged=merge(combined,low_proposals(track,spans,scale,min_drop=.65),scale)
+    rally_candidates=[]
+    if rally_recovery:
+        from .rally_bounce import measured_floor_proposals
+        rally_candidates=measured_floor_proposals(track,spans,fps,scale,weak_floor=weak_support_floor,anchor_conf=weak_anchor_conf,snapshots=snapshots)
+        merged=merge(merged,rally_candidates,scale)
     recovered=merge(weak_recovery(raw,track,spans,scale),rejected_recovery(events,track,spans,scale),scale)
     refined=refine_impulses(events,track,spans,scale)
     gap_candidates=[];timed_candidates=[]
@@ -737,6 +743,7 @@ def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,po
                     gap_audit=dict(v81_retained_frames=baseline_frames,added_frames=added,
                                    weak_exit_flags=flags,gap_deferred_frames=gap_deferred,
                                    timed_candidates=len(timed_candidates),timed_added_frames=timed_added,timed_deferred_frames=timed_deferred,
+                                   rally_candidates=len(rally_candidates),
                                    occluded_candidates=len(occluded_candidates),occluded_added_frames=occluded_added,
                                    occluded_deferred_frames=occluded_deferred),
                     note="Experimental candidates only. No automatic IN/OUT.")
