@@ -7,7 +7,7 @@ python -m pip install -r requirements.txt
 python -m pickvar.video_bounce --video input.mp4 --court-only
 python -m pickvar.video_bounce --video input.mp4 --model models/ball_best.pt
 ```
-Xem [hướng dẫn MVP](docs/VIDEO_BOUNCE_MVP.md). Cần model bóng đã huấn luyện để nhận diện bóng; nếu chưa có, dùng dữ liệu bóng có sẵn để huấn luyện. Không phải mọi góc quay đều đủ bằng chứng nhận diện sân hoặc điểm chạm.
+Xem [hướng dẫn MVP và gắn nhãn/chấm bounce](docs/VIDEO_BOUNCE_MVP.md). Cần model bóng đã huấn luyện để nhận diện bóng; nếu chưa có, dùng dữ liệu bóng có sẵn để huấn luyện. Không phải mọi góc quay đều đủ bằng chứng nhận diện sân hoặc điểm chạm.
 
 ## Giao diện web
 ```bash

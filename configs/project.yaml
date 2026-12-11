@@ -108,6 +108,10 @@ analyze:
     min_candidate_conf: 0.05 # ngưỡng duy trì track
     max_interp: 2            # ưu tiên hạn chế nội suy sai; không phải bằng chứng chạm sân
     min_seg_len: 2           # V4: giữ đoạn đo ngắn; chưa xác nhận điểm chạm sân
+  video_bounce:             # Chỉ luồng offline python -m pickvar.video_bounce
+    court_hold_s: 2.0        # Giữ sân khi hụt; trạng thái held cần review
+    leg_points: 4           # Consensus fit; mỗi chân cần >=3 detection đồng thuận
+    max_missing_frames: 4   # Tối đa 4 frame hụt giữa hai detection thật
   events:
     bounce_win: 3
     bounce_min_vy: 1.5       # px/frame - vận tốc rơi tối thiểu để tính là bóng nảy (camera side)

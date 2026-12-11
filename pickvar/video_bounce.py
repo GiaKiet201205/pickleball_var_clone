@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import itertools
 import json
 import math
 from pathlib import Path
@@ -126,8 +127,54 @@ def _aligned(previous, current):
     return current
 
 
+class GeometryMemory:
+    """Bounded court hold and jitter smoothing, independent of ball scenes."""
+
+    def __init__(self, fps, hold_s=2., alpha=.2):
+        if not math.isfinite(hold_s) or hold_s < 0 or not 0 < alpha <= 1:
+            raise ValueError("Invalid court hold duration or smoothing weight")
+        self.fps, self.hold_s, self.alpha = fps, hold_s, alpha
+        self.current = None
+        self.observed = None
+        self.pending = None
+        self.epoch = 0
+
+    def update(self, found, frame, scene):
+        if found is not None:
+            found = _aligned(self.current, found)
+            if self.current is not None:
+                a = np.asarray(self.current["corners"], np.float32)
+                b = np.asarray(found["corners"], np.float32)
+                tolerance = max(3., .015*np.linalg.norm(np.ptp(a, axis=0)))
+                if np.linalg.norm(a-b, axis=1).max() > tolerance:
+                    # A single Hough jump cannot replace the last reliable court.
+                    consistent = (self.pending is not None and
+                                  np.linalg.norm(np.asarray(self.pending["corners"])-b, axis=1).max() <= tolerance)
+                    self.pending = found
+                    if not consistent:
+                        found = None
+                    else:
+                        self.epoch += 1
+                        self.pending = None
+                else:
+                    b = a + self.alpha*(b-a)
+                    found = dict(found, corners=b.tolist(), H=cv2.getPerspectiveTransform(b, WORLD).tolist())
+                    self.pending = None
+            if found is not None:
+                self.current = dict(found, scene=scene, geometry_epoch=self.epoch,
+                                    observed_frame=frame, held=False)
+                self.observed = frame
+        else:
+            self.pending = None
+        if self.current is None or frame-self.observed > self.hold_s*self.fps:
+            return None
+        held = frame != self.observed
+        return dict(self.current, scene=scene, held=held,
+                    coverage="held" if held else self.current["coverage"])
+
+
 def geometry_at(snapshots, frame, fps, keys=None):
-    """Only use fresh, bracketed geometry; never interpolate over a failed detection."""
+    """Use bracketed geometry, including explicit bounded holds; respect gaps and epochs."""
     keys = sorted(snapshots) if keys is None else keys
     i = bisect.bisect_right(keys, frame) - 1
     if i < 0:
@@ -140,7 +187,7 @@ def geometry_at(snapshots, frame, fps, keys=None):
     if i+1 >= len(keys):
         return None
     last = snapshots[keys[i+1]]
-    if last is None or last["scene"] != first["scene"] or last["view"] != first["view"]:
+    if last is None or last["scene"] != first["scene"] or last["view"] != first["view"] or last.get("geometry_epoch", 0) != first.get("geometry_epoch", 0):
         return None
     if keys[i+1]-keys[i] > max(1, round(.5*fps)):
         return None
@@ -151,71 +198,134 @@ def geometry_at(snapshots, frame, fps, keys=None):
     corners = a+(b-a)*alpha
     return dict(first, corners=corners.tolist(),
                 H=cv2.getPerspectiveTransform(corners, WORLD).tolist(),
-                coverage="partial" if "partial" in (first["coverage"], last["coverage"]) else "full")
+                held=bool(first.get("held") or last.get("held")),
+                coverage=("held" if first.get("held") or last.get("held") else
+                          "partial" if "partial" in (first["coverage"], last["coverage"]) else "full"))
 
 
-def fit_bounce_candidates(points, fps, overhead=False):
+def _fit_measured_leg(times, xy):
+    """Small deterministic consensus fit; keep at least three measured inliers."""
+    velocity, intercept = np.polyfit(times, xy, 1)
+    residual = np.linalg.norm(xy-(times[:, None]*velocity+intercept), axis=1)
+    if np.max(residual) <= max(2., .25*np.linalg.norm(velocity)):
+        return velocity, intercept, residual, np.ones(len(times), dtype=bool)
+    best = None
+    for left, right in itertools.combinations(range(len(times)), 2):
+        velocity = (xy[right]-xy[left])/(times[right]-times[left])
+        intercept = xy[left]-times[left]*velocity
+        tolerance = max(2., .25*np.linalg.norm(velocity))
+        mask = np.linalg.norm(xy-(times[:, None]*velocity+intercept), axis=1) <= tolerance
+        if mask.sum() < max(3, math.ceil(.6*len(times))):
+            continue
+        velocity, intercept = np.polyfit(times[mask], xy[mask], 1)
+        residual = np.linalg.norm(xy-(times[:, None]*velocity+intercept), axis=1)
+        if np.max(residual[mask]) > max(2., .25*np.linalg.norm(velocity)):
+            continue
+        score = (int(mask.sum()), -float(np.mean(residual[mask]**2)))
+        if best is None or score > best[0]:
+            best = score, velocity, intercept, residual, mask
+    return None if best is None else best[1:]
+
+
+def fit_bounce_candidates(points, fps, overhead=False, *, image_width=1280, max_missing=4, leg_points=3, diagnostics=None):
     """Find a measured two-leg impulse, not an interpolated or predicted extremum.
 
     Fits in image space. A racket strike can resemble an impact, so this is a
     candidate only. At overhead angles a sharp slowdown may be observable.
     """
-    points = [p for p in points if p.get("state") == "det"]
+    if (not math.isfinite(fps) or fps <= 0 or not math.isfinite(image_width) or image_width <= 0
+            or max_missing < 0 or leg_points < 3):
+        raise ValueError("Invalid FPS, image width, missing-frame limit or leg size")
+    counts = diagnostics if diagnostics is not None else {}
+    def count(reason):
+        counts[reason] = counts.get(reason, 0) + 1
+    count("calls")
+    measured = [p for p in points if p.get("state") == "det"]
+    counts["ignored_unmeasured"] = counts.get("ignored_unmeasured", 0) + len(points)-len(measured)
+    points = measured
+    if len(points) < 6:
+        count("insufficient_points")
+    scale = image_width/1280.
     results = []
     for i in range(3, len(points)-2):
-        s = points[i-3:i+3]
-        if len({(p["seg"], p.get("scene", 0)) for p in s}) != 1:
+        count("windows")
+        s = points[max(0, i-leg_points):i+leg_points]
+        split = min(i, leg_points)
+        anchor = split-1
+        if len({(p["seg"], p.get("scene", 0), p.get("geometry_epoch", 0)) for p in s}) != 1:
+            count("segment_or_scene")
             continue
         frames = np.asarray([p["f"] for p in s], float)
-        if np.any(np.diff(frames) <= 0) or np.max(np.diff(frames)) > max(2, round(.05*fps)):
+        if not np.isfinite(frames).all() or np.any(np.diff(frames) <= 0) or np.max(np.diff(frames)) > max_missing+1:
+            count("frame_gap")
             continue
         times = np.asarray([p.get("t", p["f"]/fps) for p in s], float)
-        if (np.any(np.diff(times) <= 0) or max(np.diff(times)) > max(2/fps, .05) + 1e-6
-                or times[-1]-times[0] > max(.30, 5/fps) + 1e-6):
+        if (not np.isfinite(times).all() or np.any(np.diff(times) <= 0) or max(np.diff(times)) > (max_missing+1)/fps + 1e-6
+                or times[-1]-times[0] > max(.40, (5+max_missing)/fps) + 1e-6):
+            count("timestamps_or_span")
             continue
-        t = (times-times[2])*fps
-        xy = np.asarray([[p["x"], p["y"]] for p in s], float)
+        t = (times-times[anchor])*60.
+        xy = np.asarray([[p["x"], p["y"]] for p in s], float)/scale
         if not np.isfinite(xy).all():
+            count("nonfinite_coordinates")
             continue
-        vin, a = np.polyfit(t[:3], xy[:3], 1)
-        vout, b = np.polyfit(t[3:], xy[3:], 1)
+        incoming = _fit_measured_leg(t[:split], xy[:split])
+        outgoing = _fit_measured_leg(t[split:], xy[split:])
+        if incoming is None or outgoing is None:
+            count("fit_support")
+            continue
+        vin, a, rin, inliers_in = incoming
+        vout, b, rout, inliers_out = outgoing
+        inliers = np.concatenate((inliers_in, inliers_out))
         speed, out = np.linalg.norm(vin), np.linalg.norm(vout)
         if min(speed, out) < .5 or speed < 1.5:
+            count("low_speed")
             continue
         impulse = vin-vout
         if overhead:
             if not (.25 < out/speed < .83 and np.dot(vin, vout)/(speed*out) > .87):
+                count("overhead_shape")
                 continue
         elif not (vin[1] > .65 and vout[1] < vin[1]*.65 and
                   impulse[1] > max(.85, .28*speed) and
                   abs(impulse[0]) < max(1.5, .55*speed)):
+            count("side_impulse")
             continue
         tau = -float(np.dot(a-b, impulse))/max(1e-9, float(np.dot(impulse, impulse)))
-        if not 0 <= tau <= t[3]:
+        if not 0 <= tau <= t[split]:
+            count("intersection_outside_gap")
             continue
         pin, pout = a+tau*vin, b+tau*vout
         miss = float(np.linalg.norm(pin-pout))
-        residual = np.linalg.norm(xy-np.vstack((t[:3,None]*vin+a, t[3:,None]*vout+b)), axis=1)
+        residual = np.concatenate((rin, rout))[inliers]
         if miss > max(2.5, .45*speed) or max(residual) > max(2., .25*speed):
+            count("fit_residual")
             continue
-        smooth = np.polyval(np.polyfit(t, xy[:,0], 2), t), np.polyval(np.polyfit(t, xy[:,1], 2), t)
-        smooth_error = float(np.mean(np.sum((xy-np.column_stack(smooth))**2, axis=1)))
+        supported_t, supported_xy = t[inliers], xy[inliers]
+        smooth = np.column_stack([np.polyval(np.polyfit(supported_t, supported_xy[:, axis], 2), supported_t)
+                                  for axis in (0, 1)])
+        smooth_error = float(np.mean(np.sum((supported_xy-smooth)**2, axis=1)))
         split_error = float(np.mean(residual**2))
         if smooth_error < 1.5*split_error+.25:
+            count("smooth_flight")
             continue
         frame = float(np.interp(tau, t, frames))
         centre = (pin+pout)/2
-        radii = [p["radius_px"] for p in s if p.get("radius_px") is not None]
+        radii = [p["radius_px"] for p, supported in zip(s, inliers) if supported and p.get("radius_px") is not None]
         radius = float(np.median(radii)) if len(radii) >= 3 else None
-        results.append(dict(frame_exact=frame, frame=round(frame), t=float(times[2]+tau/fps),
-                            ball_center_px=centre.tolist(), radius_px=radius, scene=s[0].get("scene", 0),
+        results.append(dict(frame_exact=frame, frame=round(frame), t=float(times[anchor]+tau/60.),
+                            ball_center_px=(centre*scale).tolist(), radius_px=radius, scene=s[0].get("scene", 0),
                             ground_evidence="measured_flight_impulse", ground_contact="candidate",
-                            fit_residual_px=max(miss/2, float(max(residual))),
+                            fit_residual_px=scale*max(miss/2, float(max(residual))),
+                            evidence_frames=frames[inliers].astype(int).tolist(),
+                            rejected_frames=frames[~inliers].astype(int).tolist(),
+                            missing_frames=int(np.sum(np.diff(frames)-1)),
                             strength=smooth_error/(split_error+.25)))
+        count("accepted")
     return results
 
 
-def collect_contacts(points, shadows, snapshots, fps):
+def collect_contacts(points, shadows, snapshots, fps, *, image_width=1280, max_missing=4, leg_points=3, diagnostics=None):
     by_scene = {}
     for p in points:
         by_scene.setdefault(p["scene"], []).append(p)
@@ -223,7 +333,8 @@ def collect_contacts(points, shadows, snapshots, fps):
     for scene, group in by_scene.items():
         # The actual court at the event decides which trajectory hypothesis is applicable.
         for overhead in (False, True):
-            for e in fit_bounce_candidates(group, fps, overhead):
+            for e in fit_bounce_candidates(group, fps, overhead, image_width=image_width,
+                                           max_missing=max_missing, leg_points=leg_points, diagnostics=diagnostics):
                 g = geometry_at(snapshots, e["frame_exact"], fps)
                 if g is not None and g["scene"] != scene:
                     g = None
@@ -298,14 +409,40 @@ def analyze_video(video, model, output, device=None, max_frames=0, allow_generic
                 kw["half"] = True
             if self.device:
                 kw["device"] = self.device
-            self.radii = {}
             out = []
             for box in self.model.predict(frame, **kw)[0].boxes:
                 x1,y1,x2,y2 = box.xyxy[0].tolist()
                 x,y = (x1+x2)/2,(y1+y2)/2
                 out.append((x,y,float(box.conf[0])))
-                self.radii[(x,y)] = max(.5, min(x2-x1,y2-y1)/2)
+                conf = float(box.conf[0])
+                if conf >= self.radius_scores.get((x, y), -1.):
+                    self.radii[(x,y)] = max(.5, min(x2-x1,y2-y1)/2)
+                    self.radius_scores[(x,y)] = conf
             return out
+
+        def model_candidates(self, frame):
+            self.radii, self.radius_scores = {}, {}
+            return super().model_candidates(frame)
+
+        def _tile_candidates(self, frame):
+            h, w = frame.shape[:2]
+            tw = min(w, max(32, round(w*(.5+self.tile_overlap/2))))
+            th = min(h, max(32, round(h*(.5+self.tile_overlap/2))))
+            if tw == w and th == h:
+                return []
+            candidates = []
+            radii, scores = dict(self.radii), dict(self.radius_scores)
+            for x, y in sorted(set((x, y) for x in (0, w-tw) for y in (0, h-th))):
+                self.radii, self.radius_scores = {}, {}
+                found = self._predict(frame[y:y+th, x:x+tw], self.tile_imgsz)
+                for px, py, conf in found:
+                    point = (float(px+x), float(py+y))
+                    candidates.append((*point, conf))
+                    if conf >= scores.get(point, -1.):
+                        radii[point] = self.radii[(px, py)]
+                        scores[point] = conf
+            self.radii, self.radius_scores = radii, scores
+            return candidates
 
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
@@ -320,7 +457,11 @@ def analyze_video(video, model, output, device=None, max_frames=0, allow_generic
         if not math.isfinite(fps) or fps <= 0:
             raise ValueError("Invalid video FPS")
         detector = None if court_only else MeasuredDetector(model, cfg["ball_imgsz"], cfg["ball_conf"], device, allow_generic=allow_generic)
+        if detector is not None:
+            detector.configure_ball_search(cfg)
         tracker = BallTracker(**cfg["tracker"])
+        settings = cfg.get("video_bounce", {})
+        memory = GeometryMemory(fps, hold_s=settings.get("court_hold_s", 2.))
         interval = max(1, round(.5*fps))
         while not max_frames or f < max_frames:
             ok, frame = cap.read()
@@ -337,32 +478,16 @@ def analyze_video(video, model, output, device=None, max_frames=0, allow_generic
                 scene += 1
                 tracker = BallTracker(**cfg["tracker"])
                 current = None
+                memory = GeometryMemory(fps, hold_s=settings.get("court_hold_s", 2.))
                 previous = None
                 last = -1
             if cut or f % interval == 0:
                 found = detect_geometry(frame, allow_overhead=False)
-                if found is not None:
-                    found = _aligned(current, found)
-                    if current is None and snapshots:
-                        scene += 1
-                        tracker = BallTracker(**cfg["tracker"])
-                        previous = None
-                        last = -1
-                    if current is not None:
-                        a,b = np.asarray(current["corners"]),np.asarray(found["corners"])
-                        if np.linalg.norm(a-b, axis=1).max() > max(3., .015*np.linalg.norm(np.ptp(a,axis=0))):
-                            scene += 1
-                            tracker = BallTracker(**cfg["tracker"])
-                            previous = None
-                            last = -1
-                    found["scene"] = scene
-                elif current is not None:
-                    scene += 1
-                    tracker = BallTracker(**cfg["tracker"])
-                    previous = None
-                    last = -1
-                current = found
+                current = memory.update(found, f, scene)
                 snapshots[f] = current
+            if current is not None and f-current["observed_frame"] > memory.hold_s*fps:
+                current = None
+                snapshots[f] = None
             if detector is not None and (previous is None or not np.array_equal(frame, previous)):
                 if last >= 0 and f-last > max(2, round(.05*fps)):
                     # Do not connect tracks across a frozen segment.
@@ -376,7 +501,7 @@ def analyze_video(video, model, output, device=None, max_frames=0, allow_generic
                 p = tracker.update(f, detector(frame), dt=max(1,f-last) if last >= 0 else 1)
                 last = f
                 if p is not None and p["state"] == "det":
-                    p.update(t=time, scene=scene, radius_px=detector.radii.get((p["x"],p["y"])))
+                    p.update(t=time, scene=scene, geometry_epoch=memory.epoch, radius_px=detector.radii.get((p["x"],p["y"])))
                     points.append(p)
                     shadows[f] = ball_shadow(frame, [p["x"],p["y"]])
             previous = frame
@@ -388,14 +513,19 @@ def analyze_video(video, model, output, device=None, max_frames=0, allow_generic
     # No future observation beyond the last frame: don't extrapolate.
     if (f-1) not in snapshots:
         found = detect_geometry(previous, allow_overhead=False)
-        found = _aligned(current, found) if found is not None else None
-        if found is not None:
-            found["scene"] = scene
-        snapshots[f-1] = found
-    events = collect_contacts(points, shadows, snapshots, fps)
+        snapshots[f-1] = memory.update(found, f-1, scene)
+    diagnostics = {}
+    events = collect_contacts(points, shadows, snapshots, fps, image_width=previous.shape[1],
+                              max_missing=settings.get("max_missing_frames", 4),
+                              leg_points=settings.get("leg_points", 4), diagnostics=diagnostics)
+    diagnostics["selected_contacts"] = len(events)
     result = dict(video=str(video), fps=fps, frames=f, model=detector.note if detector is not None else "court_only",
                   court_status="detected" if any(snapshots.values()) else "not_detected",
                   court_projections=snapshots, ball=points, contacts=events,
+                  bounce_diagnostics=diagnostics, image_size=[previous.shape[1], previous.shape[0]],
+                  bounce_settings=dict(court_hold_s=memory.hold_s,
+                                       max_missing_frames=settings.get("max_missing_frames", 4),
+                                       leg_points=settings.get("leg_points", 4)),
                   note="All contact points and court coordinates are unvalidated estimates; no IN/OUT.")
     (output/"result.json").write_text(json.dumps(result, indent=2, allow_nan=False), encoding="utf-8")
     render_video(video, output/"annotated.mp4", result)
