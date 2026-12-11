@@ -479,7 +479,6 @@ def estimate_retained_geometry(video,events,proxies,snapshots,meta,check=None,ba
                     if not (set(sensitivity.values()) & ({"IN","OUT"}-{label})):
                         original=dict(geometry=result,sensitivity=sensitivity)
                         result=precision
-                        sensitivity={str(b):label for b in bands}
                         code=1 if label=="IN" else 2
             row=dict(frame=f,source=e["source"],snapshot_frame=k,contact=point,proxy_status=proxy_status,
                      geometry=result,sensitivity=sensitivity,estimated=True,review_only=True,
@@ -518,7 +517,18 @@ def public_landing_estimates(events,geometry_result):
         if e.get("type")!="bounce" or e.get("proposal_status")!="retained":continue
         row=rows.get((int(e["frame"]),e["source"]))
         if row is None:continue
-        code=stable_binary_code("retained",row["geometry"]["geometric_status"],row["sensitivity"])
+        status=row["geometry"]["geometric_status"]
+        code=stable_binary_code("retained",status,row["sensitivity"])
+        if row["geometry"].get("reason")=="paired_paint_local_review_only":
+            # Independent local policy; preserve the actual legacy band votes.
+            g=row["geometry"]
+            margin=g.get("signed_margin_px");uncertainty=g.get("local_margin_px")
+            code=None
+            if (row.get("proxy_status")=="proxy" and g.get("paint_edges")
+                    and margin is not None and uncertainty is not None and uncertainty>0
+                    and not (set(row["sensitivity"].values()) & ({"IN","OUT"}-{status}))):
+                if status=="IN" and margin>uncertainty:code=1
+                elif status=="OUT" and margin< -uncertainty:code=2
         if code is None or row.get("diagnostic_binary_code")!=code or row.get("contact") is None:continue
         verdict="IN" if code==1 else "OUT"
         result.append(dict(type="bounce",frame=int(e["frame"]),frame_exact=float(e["frame_exact"]),

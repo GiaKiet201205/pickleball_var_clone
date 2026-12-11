@@ -19,6 +19,17 @@ class LineExtensionTests(unittest.TestCase):
         self.assertIsNone(paired_line_geometry(edges,[3,50],1,[1,46,5,50],.5))
         self.assertIsNone(paired_line_geometry(dict(edges,left=None),[3,50],1,[1,46,5,50],0))
 
+    def test_local_decision_keeps_original_band_votes(self):
+        from pickvar.paint_geometry import public_landing_estimates
+        event=dict(type="bounce",frame=9,frame_exact=9.,t=.3,source="test",proposal_status="retained")
+        row=dict(frame=9,source="test",contact=[3,50],proxy_status="proxy",
+                 geometry=dict(geometric_status="IN",reason="paired_paint_local_review_only",
+                               signed_margin_px=3.,local_margin_px=1.5,paint_edges=[{"name":"left"}]),
+                 sensitivity={"3":"CLOSE","5":"CLOSE","8":"CLOSE"},diagnostic_binary_code=1)
+        self.assertEqual(public_landing_estimates([event],{"rows":[row]})[0]["decision_code"],1)
+        row["sensitivity"]["3"]="OUT"
+        self.assertEqual(public_landing_estimates([event],{"rows":[row]}),[])
+
     def test_exit_not_bounce_and_no_reentry(self):
         # Simple rectangular synthetic court in image coordinates.
         # Image x=200..1000, y=100..620.

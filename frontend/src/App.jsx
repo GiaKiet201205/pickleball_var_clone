@@ -181,7 +181,7 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
     context.fillRect(offsetX+10*ratio,badgeY,badgeWidth,24*ratio);
     context.fillStyle=call.verdict === "IN" ? "#76e0a0" : call.verdict === "OUT" ? "#ff8d86" : "#ffd072";
     context.fillText(label,offsetX+18*ratio,badgeY+16*ratio);
-    for(const edge of call.paint_edges || []){
+    for(const edge of (annotation?.frame===call.frame ? call.paint_edges || [] : [])){
       for(const [key,color] of [['inner','#c855f7'],['outer','#fb923c']]){
         const pts=edge[key];if(!pts || pts.length!==2)continue;
         context.beginPath();context.moveTo(offsetX+pts[0][0]*fit,offsetY+pts[0][1]*fit);
