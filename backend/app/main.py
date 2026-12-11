@@ -693,7 +693,7 @@ def _run_analysis(
                 "heatmap": heatmap,
                 "heatmap_space": ('court_meters' if result['meta']['calibrated'] else 'normalized_court') if heatmap else 'unavailable',
                 "events": events,
-                **({"landing_estimates":landing_estimates,"occluded_bounces":occluded_markers,"trajectory_exits":trajectory_exits} if binary_upload else {}),
+                **({"landing_estimates":landing_estimates,"trajectory_exits":trajectory_exits} if binary_upload else {}),
                 "annotations": annotations,
             },
             _analysis=review_analysis,

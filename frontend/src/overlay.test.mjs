@@ -93,17 +93,22 @@ test('court panel and video share held live calls without duplicating a landing'
  assert.equal(mergeLandingDisplays([call],[{...call,t:3,ground_time:3}]).length,2);
 });
 
-test('occluded contact appears as a review marker at the inferred time, without an IN/OUT code', () => {
+test('occluded review remains internal; only valid binary decisions appear', () => {
  const marker={type:'bounce',frame:12,t:.4,image_xy:[125,350],scene_id:1,occluded:true,verdict:'REVIEW',ground_contact:'unconfirmed',result_kind:'occluded_contact_estimate'};
  const calls=mergeOccludedReviewMarkers([], [marker]);
  assert.equal(calls.length,1);
  assert.equal(visibleLineCall(calls,.39),null);
- assert.equal(visibleLineCall(calls,.5),marker);
+ assert.equal(visibleLineCall(calls,.5),null);
  assert.equal(visibleLineCall(calls,2),null);
- assert.equal(landingCallLabel(marker),'CÓ THỂ CHẠM SÀN — BỊ CHE');
+ assert.equal(landingCallLabel(marker),'');
  assert.equal(marker.decision_code,undefined);
  const binary={...marker,result_kind:'single_camera_estimate',verdict:'IN',decision_code:1};
  assert.equal(mergeOccludedReviewMarkers([binary],[marker]).length,1);
- assert.match(landingCallLabel(binary),/BỊ CHE/);
+ assert.equal(landingCallLabel(binary),'1 — IN');
+ assert.equal(visibleLineCall([binary],.5),binary);
+ assert.equal(visibleLineCall([{...binary,decision_code:2}],.5),null);
+ const exit={type:'trajectory_exit',result_kind:'trajectory_exit_estimate',decision_code:2,verdict:'OUT',t:.4};
+ assert.equal(visibleLineCall([exit],.5),exit);
+ assert.equal(landingCallLabel(exit),'2 — OUT');
  assert.equal(mergeOccludedReviewMarkers([], [{...marker,image_xy:[NaN,3]}]).length,0);
 });

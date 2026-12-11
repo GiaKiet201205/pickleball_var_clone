@@ -401,6 +401,38 @@ def volley_flag(e,poses,scale):
     return None
 
 
+def final_paddle_flag(event, poses, events, scale, fps):
+    """Reject likely low racket contacts before publishing a bounce.
+
+    Scale distances to each player's height. A player's box alone, or a
+    nearby foot, is NOT evidence of racket contact. Keep the old high-volley
+    checks; this additional guard handles bent-over players at the kitchen.
+    """
+    point=event.get("image_xy")
+    if point is None:return None
+    frame=int(event["frame"])
+    observed_hit=any(q.get("type")=="hit" and q.get("source") not in (None,"trajectory_inference")
+                     and q.get("image_xy") is not None and q.get("frame") is not None
+                     and abs(float(q["frame"])-frame)<=max(1,round(.08*fps))
+                     and math.dist(q["image_xy"],point)<=22*scale for q in events)
+    for box,kpts,conf in poses:
+        if len(kpts)<17 or len(conf)<17:continue
+        v=pose_evidence(point,box,kpts,conf)
+        if v["height"]<20*scale or v["box_distance"]>.22:continue
+        if v["wrist"] is None or v["arm"] is None:continue
+        # Actual wrist/forearm support, not a blanket player-box exclusion.
+        if v["wrist"]>.26 or v["arm"]>.085:continue
+        ankle=v["ankle"]
+        above_feet=v["foot_clearance"]>=.12
+        away_from_feet=ankle is not None and ankle>=.20
+        if observed_hit and (away_from_feet or above_feet):
+            return "near_observed_racket_contact"
+        if (above_feet and away_from_feet and
+                (v["wrist"]<=.12 or v["arm"]<=.045)):
+            return "low_racket_proximity"
+    return None
+
+
 def smooth_shadow_v8(e,track,scale,fps):
     """Smooth monotonic 2D flight is weak evidence for a shadow-only impact."""
     if e.get("source")!="shadow_convergence" or e.get("image_xy") is None:return None
@@ -632,6 +664,15 @@ def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,po
         corroborated=any(b is not e and b.get("source")!="shadow_convergence" and close(e,b) for b in support+v8)
         if smooth is not None and not corroborated:defer(e,"sparse_smooth_shadow")
         else:out.append(_review_event(e,spans,fps,"retained"))
+    def final_racket_filter(items):
+        kept=[]
+        for e in items:
+            reason=final_paddle_flag(e,pose_cache.get(e["frame"],[]),events,scale,fps)
+            if reason:
+                deferred.append(dict(e,proposal_status="deferred",review_reason=reason))
+            else:kept.append(e)
+        return kept
+    out=final_racket_filter(out)
     if gap_experimental:
         baseline_frames=[e["frame"] for e in out]
         baseline=list(out)
@@ -689,7 +730,7 @@ def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,po
             item=_review_event(e,spans,fps,"deferred" if reason else "retained",reason)
             if reason:deferred.append(item);occluded_deferred.append(item["frame"])
             else:kept.append(item);occluded_added.append(item["frame"])
-        out=sorted(kept,key=lambda e:e["frame"])
+        out=sorted(final_racket_filter(kept),key=lambda e:e["frame"])
         for e in out+deferred:
             e.update(bounce_version="8.2",ground_evidence="experimental_v82",line_call_reason="experimental_v82")
         return dict(version="8.2",retained=out,deferred=deferred,pose_frames=len(wanted),

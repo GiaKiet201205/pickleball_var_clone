@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { analysisClientId,nextAnalysisSequence } from "./analysisSession.mjs";
 import { PixelBallTrail } from "./pixelBallTrail.mjs";
-import { annotationAt, ballTrail, peopleAnnotationAt, stampEventArrivals, visibleLineCall, liveLandingDisplays, mergeLandingDisplays, mergeOccludedReviewMarkers, landingCallLabel } from "./overlay.mjs";
+import { annotationAt, ballTrail, peopleAnnotationAt, stampEventArrivals, visibleLineCall, liveLandingDisplays, mergeLandingDisplays, isBinaryLandingCall, landingCallLabel } from "./overlay.mjs";
 import { API_BASE, getHealth, startAnalysis, getAnalysis, cancelAnalysis } from "./api.js";
 import { FrameStreamClient,frameSocketUrl,upsertAnnotation,mergeStreamEvents } from "./frameStream.mjs";
 import ReplayPanel from "./ReplayPanel.jsx";
@@ -171,7 +171,7 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
   const visibleCall=lineCalls == null ? ((annotation?.line_call?.ground_confirmed || annotation?.line_call?.ground_estimated) ? annotation.line_call : null) :
     visibleLineCall(lineCalls,mediaTime,{live,epoch:annotations.at(-1)?.epoch});
   canvas.dataset.callTime=visibleCall ? String(visibleCall.ground_time ?? visibleCall.t) : "";
-  if (visibleCall) {
+  if (visibleCall && isBinaryLandingCall(visibleCall)) {
     const call={...visibleCall,estimated:visibleCall.estimated ?? (visibleCall.needs_review || visibleCall.line_call_confidence === "estimated")};
     const label=landingCallLabel(call);
     context.font=`700 ${14*ratio}px system-ui, sans-serif`;
@@ -179,7 +179,8 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
     const badgeY=offsetY+video.videoHeight*fit-60*ratio;
     context.fillStyle="rgba(15,24,19,.85)";
     context.fillRect(offsetX+10*ratio,badgeY,badgeWidth,24*ratio);
-    context.fillStyle=call.verdict === "IN" ? "#76e0a0" : call.verdict === "OUT" ? "#ff8d86" : "#ffd072";
+    const markColor=call.verdict === "OUT" ? "#ff302b" : "#15e6a0";
+    context.fillStyle=call.verdict === "OUT" ? "#ff8d86" : "#76e0a0";
     context.fillText(label,offsetX+18*ratio,badgeY+16*ratio);
     for(const edge of (annotation?.frame===call.frame ? call.paint_edges || [] : [])){
       for(const [key,color] of [['inner','#c855f7'],['outer','#fb923c']]){
@@ -193,12 +194,13 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
       const x=offsetX+call.image_xy[0]*fit,y=offsetY+call.image_xy[1]*fit;
       if(call.result_kind==='trajectory_exit_estimate'){
         context.save();context.beginPath();context.arc(x,y,8*ratio,0,Math.PI*2);
-        context.setLineDash([3*ratio,3*ratio]);context.strokeStyle='#ff8d86';context.stroke();context.restore();
+        context.setLineDash([3*ratio,3*ratio]);context.strokeStyle=markColor;context.lineWidth=2.5*ratio;context.stroke();context.restore();
         return;
       }
-      context.beginPath();context.moveTo(x-4*ratio,y);context.lineTo(x+4*ratio,y);
-      context.moveTo(x,y-4*ratio);context.lineTo(x,y+4*ratio);
-      context.strokeStyle=context.fillStyle;context.lineWidth=ratio;context.stroke();
+      // Solid colored landing dot: actual estimated contact, not last-seen flight.
+      context.save();context.beginPath();context.arc(x,y,6*ratio,0,Math.PI*2);
+      context.fillStyle=markColor;context.fill();context.strokeStyle="#fff";
+      context.lineWidth=1.5*ratio;context.stroke();context.restore();
     }
   }
 
@@ -489,8 +491,8 @@ function App() {
   const nearCourtStatus = result?.meta?.near_court_status ?? job?.near_court_status;
   const binaryUpload=!!(result?.meta?.binary_upload || job?.binary_upload);
   const baseLandingCalls=binaryUpload ? (result?.landing_estimates || []).filter(e=>[1,2].includes(e.decision_code) && (e.verdict==='IN' || e.verdict==='OUT')) : (result?.events?.filter(event=>(event.type==='bounce' && ['confirmed','estimated'].includes(event.ground_contact)) && event.verdict) ?? liveEvents.filter(e=>e.type==='bounce' && e.verdict) ?? []);
-  const allLandingCalls=[...mergeOccludedReviewMarkers(baseLandingCalls,result?.occluded_bounces || []),...(binaryUpload ? result?.trajectory_exits || [] : [])].sort((a,b)=>a.t-b.t);
-  const videoLandingCalls=job?.transport==='frames' ? mergeLandingDisplays(allLandingCalls,liveLandingDisplays(liveEvents,eventArrivals.current,mediaTime,streamClient.current?.epoch)) : allLandingCalls;
+  const allLandingCalls=[...baseLandingCalls,...(binaryUpload ? result?.trajectory_exits || [] : [])].filter(isBinaryLandingCall).sort((a,b)=>a.t-b.t);
+  const videoLandingCalls=(job?.transport==='frames' ? mergeLandingDisplays(allLandingCalls,liveLandingDisplays(liveEvents,eventArrivals.current,mediaTime,streamClient.current?.epoch)) : allLandingCalls).filter(isBinaryLandingCall);
   const nearCalls=[...videoLandingCalls].filter(e=>job?.transport!=='frames' && result || (e.ground_time ?? e.t)<=mediaTime+.005).reverse();
   const effectiveCamera=result?.camera || job?.effective_camera;
   const isProcessing=job?.transport==='batch' && ['uploading','queued','processing'].includes(job?.state);
@@ -621,7 +623,7 @@ function App() {
             </div>
             <div className="metric-grid">
               {job?.state==='completed' && result?.meta?.contact_observations && <div className="metric-card wide-metric"><b>{result.meta.contact_observations.final_measured_frames ?? 0} / {result.meta.n_frames_processed}</b><span>Frame có bóng đo được sau tracking</span></div>}
-              <div className="metric-card wide-metric"><span className="metric-icon teal">↗</span><b>{allLandingCalls.length}</b><span>Điểm chạm sàn có kết quả</span></div>
+              <div className="metric-card wide-metric"><span className="metric-icon teal">↗</span><b>{allLandingCalls.length}</b><span>Kết quả IN/OUT</span></div>
               <div className="metric-card wide-metric"><span className="metric-icon amber">◷</span><b>{result ? formatTime(result.summary.duration_seconds) : job?.processed_seconds ? formatTime(job.processed_seconds) : "-"}</b><span>{cameraStream ? 'Đã quay' : result ? 'Thời lượng video' : 'Vị trí đang xem'}</span></div>
             </div>
             {(result?.meta?.camera_selection || job?.camera_selection)?.corrected && <p className="unassigned-note">Đã tự điều chỉnh góc quay theo hình sân: {(result?.meta?.camera_selection || job.camera_selection).requested.toUpperCase()} → {effectiveCamera?.toUpperCase()}.</p>}
