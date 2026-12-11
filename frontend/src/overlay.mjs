@@ -77,7 +77,7 @@ export function stampEventArrivals(events,history,mediaTime,epoch) {
 }
 
 export function visibleLineCall(events,time,{live=false,epoch}={}) {
-  const eligible=events.filter(e=>e.type==='bounce' && (['confirmed','estimated'].includes(e.ground_contact) || (e.result_kind==='single_camera_estimate' && ((e.decision_code===1 && e.verdict==='IN') || (e.decision_code===2 && e.verdict==='OUT')))) && e.verdict && time>=(e.ground_time??e.t));
+  const eligible=events.filter(e=>e.type==='bounce' && (['confirmed','estimated'].includes(e.ground_contact) || e.result_kind==='occluded_contact_estimate' || (e.result_kind==='single_camera_estimate' && ((e.decision_code===1 && e.verdict==='IN') || (e.decision_code===2 && e.verdict==='OUT')))) && e.verdict && time>=(e.ground_time??e.t));
   return eligible.filter(e=>{
     const actual=e.ground_time??e.t;
     const receipt=live && e.display_epoch===epoch ? e.display_received_time : null;
@@ -95,4 +95,26 @@ export function mergeLandingDisplays(events,recent) {
   const result=events.slice();
   for(const call of recent)if(!result.some(e=>e.scene_id===call.scene_id && Math.abs((e.ground_time??e.t)-(call.ground_time??call.t))<.15))result.push(call);
   return result.sort((a,b)=>(a.ground_time??a.t)-(b.ground_time??b.t));
+}
+
+
+export function mergeOccludedReviewMarkers(calls, markers = []) {
+  const result = calls.slice();
+  for (const marker of markers) {
+    if (marker.result_kind !== 'occluded_contact_estimate' || marker.verdict !== 'REVIEW' ||
+        !Number.isFinite(marker.t) || !Array.isArray(marker.image_xy) ||
+        marker.image_xy.length !== 2 || !marker.image_xy.every(Number.isFinite)) continue;
+    if (result.some(call => call.scene_id === marker.scene_id &&
+        Math.abs((call.ground_time ?? call.t) - marker.t) < .12 && call.image_xy &&
+        Math.hypot(call.image_xy[0]-marker.image_xy[0],call.image_xy[1]-marker.image_xy[1]) < 30)) continue;
+    result.push(marker);
+  }
+  return result.sort((a,b)=>(a.ground_time ?? a.t)-(b.ground_time ?? b.t));
+}
+
+export function landingCallLabel(call) {
+  if (call.result_kind === 'occluded_contact_estimate') return 'CÓ THỂ CHẠM SÀN — BỊ CHE';
+  if (call.occluded) return `${call.verdict} — BỊ CHE (ước lượng)`;
+  if (call.result_kind === 'single_camera_estimate') return `${call.decision_code} — ${call.verdict} (ước lượng)`;
+  return call.verdict === 'REVIEW' ? 'XEM LẠI' : call.verdict;
 }

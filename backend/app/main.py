@@ -596,6 +596,9 @@ def _run_analysis(
             from pickvar.paint_geometry import public_landing_estimates
             geometry=result["full_court_geometry"]
             landing_estimates=public_landing_estimates(result["events"],geometry)
+            from pickvar.occluded_bounce import public_occluded_markers
+            occluded_markers=public_occluded_markers(result.get("bounce_v81",{}),landing_estimates)
+            result["meta"]["occluded_review_count"]=len(occluded_markers)
             result["meta"]["binary_upload"]=True
             result["meta"]["landing_estimate_counts"]={str(code):sum(e["decision_code"]==code for e in landing_estimates) for code in (1,2)}
             result["meta"]["without_binary_estimate"]=geometry["withheld_count"]
@@ -687,7 +690,7 @@ def _run_analysis(
                 "heatmap": heatmap,
                 "heatmap_space": ('court_meters' if result['meta']['calibrated'] else 'normalized_court') if heatmap else 'unavailable',
                 "events": events,
-                **({"landing_estimates":landing_estimates} if binary_upload else {}),
+                **({"landing_estimates":landing_estimates,"occluded_bounces":occluded_markers} if binary_upload else {}),
                 "annotations": annotations,
             },
             _analysis=review_analysis,

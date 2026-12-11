@@ -515,5 +515,7 @@ def public_landing_estimates(events,geometry_result):
             result_kind="single_camera_estimate",court_half=row["geometry"].get("court_half"),
             contact_method=row.get("contact_method"),
             rule_reason="inside_court" if code==1 else "outside_court",
-            line_call_confidence="estimated"))
+            line_call_confidence="estimated",
+            **({"occluded":True,"contact_interval_frames":e.get("contact_interval_frames"),
+                "evidence_frames":e.get("evidence_frames",[])} if e.get("occluded") else {})))
     return sorted(result,key=lambda e:e["frame_exact"])

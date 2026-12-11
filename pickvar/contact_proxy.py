@@ -62,7 +62,7 @@ def fitted_support(event,track,spans,fps,scale,*,diagnostics=None,weak_floor=Non
     def blocked(reason):
         if diagnostics is not None:diagnostics["reason"]=reason
         return None
-    if event.get("source") not in ("fitted_side_floor","timed_gap_floor") or event.get("proposal_status")!="retained":return blocked("not_retained_fit")
+    if event.get("source") not in ("fitted_side_floor","timed_gap_floor","occluded_gap_floor") or event.get("proposal_status")!="retained":return blocked("not_retained_fit")
     if event.get("original_ground_evidence")!="measured_flight_break":return blocked("missing_flight_evidence")
     fit=event.get("measured_fit")
     if not fit:return blocked("missing_fit_metadata")
@@ -75,14 +75,27 @@ def fitted_support(event,track,spans,fps,scale,*,diagnostics=None,weak_floor=Non
     if len(fs)<4 or sorted(set(fs))!=fs or left not in fs or right not in fs:return blocked("invalid_fit_support")
     split=fs.index(right)
     if split<2 or len(fs)-split<2 or fs[split-1]!=left:return blocked("invalid_fit_support")
-    if not left<exact<right or right-left>min(4,max(2,round(fps*.12))):return blocked("bracket_frame_gap")
-    if any(k not in track for k in fs) or len({track[k].get("seg") for k in fs})!=1:return blocked("missing_or_split_track")
+    occluded=event.get("source")=="occluded_gap_floor"
+    limit=min(10,max(3,round(fps*.30))) if occluded else min(4,max(2,round(fps*.12)))
+    if not left<exact<right or right-left>limit:return blocked("bracket_frame_gap")
+    if any(k not in track for k in fs):return blocked("missing_or_split_track")
+    if occluded:
+        if split<3 or len(fs)-split<3:return blocked("invalid_fit_support")
+        if (len({track[k].get("seg") for k in fs[:split]})!=1 or
+                len({track[k].get("seg") for k in fs[split:]})!=1 or
+                len({track[k].get("geometry_epoch",0) for k in fs})!=1):return blocked("missing_or_split_track")
+        if any(track.get(k,{}).get("state")=="det" for k in range(left+1,right)):return blocked("measured_inside_occlusion")
+    elif len({track[k].get("seg") for k in fs})!=1:return blocked("missing_or_split_track")
     if not any(s["start"]<=fs[0] and fs[-1]<=s["end"] and s.get("scene_id")==event.get("scene_id") for s in spans):return blocked("scene_mismatch")
     from .bounce_gap import support_confidence_tier
     tier=support_confidence_tier([track[k] for k in fs[:split]],[track[k] for k in fs[split:]],weak_floor,anchor_conf)
     if tier is None:return blocked("weak_support_confidence")
     times=[float(track[k].get("t",k/fps)) for k in fs]
-    if not np.isfinite(times).all() or min(np.diff(times))<=0 or max(np.diff(times))>.15:return blocked("support_time_gap")
+    if not np.isfinite(times).all() or min(np.diff(times))<=0:return blocked("support_time_gap")
+    gaps=np.diff(times)
+    if occluded:
+        if gaps[split-1]>.30 or max(np.delete(gaps,split-1))>.15:return blocked("support_time_gap")
+    elif max(gaps)>.15:return blocked("support_time_gap")
     residual=float(fit["fit_residual_px"]);mismatch=float(fit["leg_mismatch_px"])
     if not all(math.isfinite(v) and 0<=v<=2.5*scale for v in (residual,mismatch)):return blocked("fit_residual_or_mismatch")
     return dict(fit,support_tier=tier) if tier=="box_recheck_required" else fit
@@ -110,6 +123,10 @@ def fitted_bottom(event,fit,track,cache,scale):
     center=fit["center_image_xy"]
     point=[float(center[0]),float(center[1]+radius)]
     margin=float(hi+(hi-lo)+fit["fit_residual_px"]+fit["leg_mismatch_px"]*.5+scale)
+    if fit.get("occlusion_margin_px") is not None:
+        extra=float(fit["occlusion_margin_px"])
+        if not math.isfinite(extra) or extra<0:return None
+        margin+=extra
     if weak:margin+=hi+scale
     return dict(status="fitted_proxy",method="bracketed_bbox_fitted_bottom",contact_image_xy=point,
                 fit_support_frames=fit["support_frames"],bracket_frames=[left,right],
@@ -150,7 +167,7 @@ def estimate_contacts(video,events,ball,detector,width,height,check=None,*,fps=N
     for e in events:
         f=int(e["frame"])
         row=estimate_bottom(e,track.get(f),cache.get(f,[]),scale)
-        if row["status"]=="no_measured_center" and recover_fitted and e["source"] in ("fitted_side_floor","timed_gap_floor"):
+        if row["status"]=="no_measured_center" and recover_fitted and e["source"] in ("fitted_side_floor","timed_gap_floor","occluded_gap_floor"):
             fit=recover.get((f,e["source"]))
             restored=fitted_bottom(e,fit,track,cache,scale)
             if restored is not None:

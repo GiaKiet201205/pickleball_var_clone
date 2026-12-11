@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { annotationAt, ballTrail } from './overlay.mjs';
+import { annotationAt, ballTrail, mergeOccludedReviewMarkers, landingCallLabel } from './overlay.mjs';
 const frames = Array.from({length: 60}, (_, f) => ({frame: f, time: f/60, fps: 60, ball: [f*30, 0]}));
 test('fast ball uses decoded frame time without a 10 Hz hold', () => {
   for (const frame of frames) assert.equal(annotationAt(frames,frame.time).ball[0],frame.frame*30);
@@ -91,4 +91,19 @@ test('court panel and video share held live calls without duplicating a landing'
  assert.equal(mergeLandingDisplays([], [call]).length,1);
  assert.equal(mergeLandingDisplays([call],[{...call,t:2.05,ground_time:2.05}]).length,1);
  assert.equal(mergeLandingDisplays([call],[{...call,t:3,ground_time:3}]).length,2);
+});
+
+test('occluded contact appears as a review marker at the inferred time, without an IN/OUT code', () => {
+ const marker={type:'bounce',frame:12,t:.4,image_xy:[125,350],scene_id:1,occluded:true,verdict:'REVIEW',ground_contact:'unconfirmed',result_kind:'occluded_contact_estimate'};
+ const calls=mergeOccludedReviewMarkers([], [marker]);
+ assert.equal(calls.length,1);
+ assert.equal(visibleLineCall(calls,.39),null);
+ assert.equal(visibleLineCall(calls,.5),marker);
+ assert.equal(visibleLineCall(calls,2),null);
+ assert.equal(landingCallLabel(marker),'CÓ THỂ CHẠM SÀN — BỊ CHE');
+ assert.equal(marker.decision_code,undefined);
+ const binary={...marker,result_kind:'single_camera_estimate',verdict:'IN',decision_code:1};
+ assert.equal(mergeOccludedReviewMarkers([binary],[marker]).length,1);
+ assert.match(landingCallLabel(binary),/BỊ CHE/);
+ assert.equal(mergeOccludedReviewMarkers([], [{...marker,image_xy:[NaN,3]}]).length,0);
 });

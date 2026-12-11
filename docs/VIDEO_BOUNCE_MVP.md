@@ -264,3 +264,48 @@ python -m unittest discover -s tests -p test_curved_bounce.py
 python -m unittest discover -s tests -p test_motion_recovery.py
 python -m unittest discover -s tests -p test_enhance_bounces.py
 ```
+
+## Web upload: contacts hidden by a player or hand
+
+The batch web pipeline now enables `analyze.occluded_bounce_recovery: true`.
+It fits two measured flight legs (at least three neural detections per side)
+across a missing interval of at most 0.30 seconds / ten source-frame steps.
+The legs can belong to different tracker segments after a short tracker loss,
+but the entire window must remain in one accepted scene with consistent geometry.
+Predicted samples, frozen intervals and scene cuts cannot supply evidence.
+
+For partial visibility (including an actual detection at contact), a continuous
+curved fit can additionally propose `occluded_partial_floor`. It requires at
+least seven measured samples, a close match to the measured contact center and
+confidence anchors in both legs. A compact, consistent downward-to-upward
+impulse must improve substantially on a smooth flight fit. Exact-frame pose must also show a possible occluding player
+near the inferred contact. Visible hand/paddle ambiguity is kept as review-only;
+a nearby independently observed hit blocks that hypothesis. The system never
+inserts a synthetic ball detection in the hidden frame.
+
+The interface shows a yellow `CÓ THỂ CHẠM SÀN — BỊ CHE` cross and review entry
+when the contact is plausible but cannot support a binary estimate. Click it to
+open the slow-motion replay. These markers are separate `occluded_bounces`, have
+`ground_contact: unconfirmed`, and do not increase confirmed bounce counts.
+`contact_interval_frames` identifies the interval whose interior was unseen.
+
+Only retained hypotheses with matching visible ball boxes on both sides and
+stable court geometry can additionally produce IN/OUT estimates. Their fitted
+position carries a larger pixel margin for the occlusion and is labeled
+`BỊ CHE (ước lượng)`. This remains an image-space estimate, not confirmation of
+a physical floor contact. Complete hiding without adequate observations on both
+sides is not recoverable reliably from a single screenshot.
+
+This feature applies to newly analyzed web uploads, not live streaming or old
+job results. Reload the application/backend as appropriate and analyze the
+video again. Inspect `bounce_v81.gap_audit.occluded_*` and
+`meta.occluded_review_count` for diagnostics.
+
+The supplied screenshot was matched to original frame 760 (about 26.84 s) of
+the local blue-court clip. A seven-point measured curved fit generates a partial
+occlusion hypothesis at that frame. Exact-frame pose flags hand/paddle ambiguity,
+so it is published only as a yellow review marker, not as a confirmed bounce or
+IN/OUT. `outputs/occlusion_review/screenshot_marked.mp4` is a local example.
+This is a verified hypothesis/display path, not an independently labeled accuracy
+measurement. Regression coverage includes this measured trajectory, cross-scene
+rejection, prediction rejection, observed-hit veto, and uncertain box proxies.

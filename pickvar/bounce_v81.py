@@ -520,12 +520,13 @@ def _review_event(e,spans,fps,status,reason=None):
     if reason:out["review_reason"]=reason
     if e.get("ground_evidence"):out["original_ground_evidence"]=e["ground_evidence"]
     if e.get("ground_contact"):out["original_ground_contact"]=e["ground_contact"]
-    for key in ("original_frame","evidence_frames","original_evidence","measured_fit"):
+    for key in ("original_frame","evidence_frames","original_evidence","measured_fit",
+                "occluded","occluded_partial","contact_interval_frames","missing_interval","support_tier","occlusion_review"):
         if key in e:out[key]=e[key]
     return out
 
 
-def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,pose_model,device=None,check=None,gap_experimental=False,timed_gap_experimental=False,weak_support_floor=None,weak_anchor_conf=.10):
+def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,pose_model,device=None,check=None,gap_experimental=False,timed_gap_experimental=False,weak_support_floor=None,weak_anchor_conf=.10,occluded_gap_experimental=False):
     """Run exact-frame pose for candidate frames and preserve deferred items separately."""
     check=check or (lambda:None)
     scale=max(width,height)/1280.
@@ -548,7 +549,12 @@ def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,po
         if timed_gap_experimental:
             from .bounce_gap import timed_gap_turns
             timed_candidates=timed_gap_turns(track,spans,fps,scale,weak_floor=weak_support_floor,anchor_conf=weak_anchor_conf)
-    wanted={int(e["frame"]) for e in merged+recovered+refined+gap_candidates+timed_candidates}
+    occluded_candidates=[]
+    if gap_experimental and occluded_gap_experimental:
+        from .occluded_bounce import occluded_gap_turns, partial_occluded_turns
+        occluded_candidates=occluded_gap_turns(track,spans,fps,scale,weak_floor=weak_support_floor,anchor_conf=weak_anchor_conf)
+        occluded_candidates+=partial_occluded_turns(track,spans,fps,scale,weak_floor=weak_support_floor,anchor_conf=weak_anchor_conf)
+    wanted={int(e["frame"]) for e in merged+recovered+refined+gap_candidates+timed_candidates+occluded_candidates}
     pose_cache={}
     if wanted:
         if pose_model is None:raise RuntimeError("V8.1 requires existing pose weights")
@@ -663,13 +669,35 @@ def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,po
             item=_review_event(e,spans,fps,"deferred" if reason else "retained",reason)
             if reason:deferred.append(item);timed_deferred.append(item["frame"])
             else:kept.append(item);timed_added.append(item["frame"])
+        occluded_added=[];occluded_deferred=[]
+        if occluded_candidates:
+            from .occluded_bounce import occlusion_context
+        for e in occluded_candidates:
+            if any(close(e,b) for b in kept):continue
+            reason=v5_flag(e)
+            poses=pose_cache.get(e["frame"],[])
+            if reason is None and not occlusion_context(e,poses,scale):reason="no_occlusion_context"
+            observed_hit=any(q.get("type")=="hit" and q.get("source")!="trajectory_inference"
+                             and abs(q["t"]-e["t"])<.15 and q.get("image_xy") is not None
+                             and math.dist(q["image_xy"],e["image_xy"])<30*scale for q in events)
+            if reason is None and observed_hit:reason="near_observed_hit"
+            if reason is None and (player(e) or volley(e)):
+                reason="occluded_hand_or_paddle"
+                e=dict(e,occlusion_review=True)
+            # Existing explicit deferrals cannot be silently upgraded by a gap fit.
+            if reason is None and any(close(e,b) for b in deferred):reason="overlapping_deferred"
+            item=_review_event(e,spans,fps,"deferred" if reason else "retained",reason)
+            if reason:deferred.append(item);occluded_deferred.append(item["frame"])
+            else:kept.append(item);occluded_added.append(item["frame"])
         out=sorted(kept,key=lambda e:e["frame"])
         for e in out+deferred:
             e.update(bounce_version="8.2",ground_evidence="experimental_v82",line_call_reason="experimental_v82")
         return dict(version="8.2",retained=out,deferred=deferred,pose_frames=len(wanted),
                     gap_audit=dict(v81_retained_frames=baseline_frames,added_frames=added,
                                    weak_exit_flags=flags,gap_deferred_frames=gap_deferred,
-                                   timed_candidates=len(timed_candidates),timed_added_frames=timed_added,timed_deferred_frames=timed_deferred),
+                                   timed_candidates=len(timed_candidates),timed_added_frames=timed_added,timed_deferred_frames=timed_deferred,
+                                   occluded_candidates=len(occluded_candidates),occluded_added_frames=occluded_added,
+                                   occluded_deferred_frames=occluded_deferred),
                     note="Experimental candidates only. No automatic IN/OUT.")
     return dict(version="8.1",retained=out,deferred=deferred,pose_frames=len(wanted),
                 note="All candidates require review. No automatic IN/OUT.")
