@@ -105,7 +105,7 @@ def timed_gap_turns(track,spans,fps,scale):
             if miss>2.5*scale or rms>2.5*scale:continue
             smooth=np.column_stack([np.polyval(np.polyfit(ts,z[:,j],2),ts) for j in (0,1)])
             smooth_rms=float(np.sqrt(np.mean(np.sum((smooth-z)**2,axis=1))))
-            if smooth_rms<=rms*1.3+.5*scale:continue
+            if smooth_rms<=rms*1.25+.4*scale:continue
             exact=float(np.interp(at,ts,fs))
             f=round(exact)
             if not left<f<right:continue

@@ -116,6 +116,8 @@ class PaintGeometryTests(unittest.TestCase):
         e=dict(rows[0],proposal_status="retained",scene_id=1,
                original_ground_evidence="measured_flight_break")
         self.assertIsNotNone(fitted_support(e,track,spans,28.768451675466007,1.))
+        smooth_track={f:dict(p,y=400+1000*(p["t"]-17.77)**2*-1) for f,p in track.items()}
+        self.assertEqual(timed_gap_turns(smooth_track,spans,28.768451675466007,1.),[])
         track[481]["seg"]=11
         self.assertEqual(timed_gap_turns(track,spans,28.768451675466007,1.),[])
         track[481]["seg"]=10;track[478]["conf"]=.1
