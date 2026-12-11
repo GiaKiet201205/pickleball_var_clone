@@ -109,7 +109,9 @@ analyze:
     max_interp: 2            # ưu tiên hạn chế nội suy sai; không phải bằng chứng chạm sân
     min_seg_len: 2           # V4: giữ đoạn đo ngắn; chưa xác nhận điểm chạm sân
   video_bounce:             # Chỉ luồng offline python -m pickvar.video_bounce
+    quality_mode: true       # Đo ảnh chuyển động + fit cong + kiểm tra thân/tay; tốn thêm lượt đọc video
     court_hold_s: 2.0        # Giữ sân khi hụt; trạng thái held cần review
+    adaptive_windows: true  # Thu một chân khi cửa sổ lớn hụt; cần >=7 điểm đồng thuận
     leg_points: 4           # Consensus fit; mỗi chân cần >=3 detection đồng thuận
     max_missing_frames: 4   # Tối đa 4 frame hụt giữa hai detection thật
   events:

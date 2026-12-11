@@ -157,7 +157,9 @@ class BounceImprovements(unittest.TestCase):
                 return dict(f=f,x=x,y=y,conf=conf,state="det",seg=1)
         cfg = load_config()
         cfg["analyze"]["ball_tiles"] = True
-        for cut_frame in (None, 60):
+        cfg["analyze"]["video_bounce"]["quality_mode"] = False
+        for cut_frame, quality in ((None, False), (60, False), (None, True)):
+            cfg["analyze"]["video_bounce"]["quality_mode"] = quality
             Capture.cut_frame = cut_frame
             Tracker.created = 0
             with tempfile.TemporaryDirectory() as output, \
@@ -167,8 +169,11 @@ class BounceImprovements(unittest.TestCase):
                  patch.object(module, "detect_geometry", side_effect=[court(),None,court(2),None,court(1)]), \
                  patch.object(module, "ball_shadow", return_value=None), \
                  patch.object(module, "render_video"), \
+                 patch("pickvar.enhance_bounces.enhance_contacts", side_effect=lambda result, **kw: (dict(result, quality_applied=True), {})) as enhance, \
                  patch("pickvar.config.load_config", return_value=cfg):
                 result = analyze_video("synthetic.mp4", None, output, allow_generic=True)
+                self.assertEqual(enhance.call_count, int(quality))
+                self.assertEqual(bool(result.get("quality_applied")), quality)
                 self.assertEqual(Tracker.created, 1 if cut_frame is None else 2)
                 self.assertEqual({p["scene"] for p in result["ball"]}, {0} if cut_frame is None else {0,1})
                 self.assertEqual(len(result["ball"]), 120)

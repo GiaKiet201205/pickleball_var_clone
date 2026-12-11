@@ -40,6 +40,15 @@ No saved homography is reused. The A/B court orientation is arbitrary.
 The bounce fit needs at least three real detections on either side of the
 estimated impact. The CLI uses up to four per leg (`leg_points`) and a small
 consensus line fit; one outlier can be excluded when three observations agree.
+With `adaptive_windows: true`, a failed large window can retry with one shorter
+leg. This fallback repairs segment/gap/time/support/intersection failures only;
+it cannot bypass low speed, impulse-shape, residual or smooth-flight rejection.
+An additional adaptive candidate needs at least seven measured inliers with the
+default four-point maximum. Both legs still require three measured inliers and
+one common tracking segment, scene and geometry epoch. Existing accepted full
+windows are retained. `window_policy`, `leg_sizes` and `parent_rejection` explain
+which window produced each trajectory candidate. Set `adaptive_windows: false`
+to reproduce the earlier window policy.
 It permits up to four missing frames between measured observations
 (`max_missing_frames`), with a bounded total time span. Predicted and interpolated
 points are never supporting evidence. Thresholds use image width relative to
@@ -120,3 +129,138 @@ substitute such models. For court keypoints, use `06_calibrate_court.py` and the
 existing landmarks as a starting annotation convention, then fit homographies
 with RANSAC on visible, non-collinear landmarks and verify against painted lines.
 The current paint detector still supplies court observations.
+
+## Exact frame numbering and legacy label recovery
+
+The annotator now reads decoded frames sequentially and keeps a bounded
+128 MiB cache for nearby navigation. Going backward beyond the cache decodes
+from the start again. This is slower than random seeking but keeps displayed
+frame indices consistent with the analysis engine, including variable-rate
+videos. It never uses `CAP_PROP_POS_FRAMES` to select an annotation frame.
+
+Labels made with the earlier random-seek annotator can have incorrect frame
+numbers even when the clicked ball position is right. Recover those labels
+before evaluating them:
+
+```bash
+python -m pickvar.bounce_evaluation recover-seek-labels --labels data/bounce_labels.csv --output data/bounce_labels_recovered.csv --report outputs/hard_train/label_recovery.json
+python -m pickvar.bounce_evaluation evaluate --labels data/bounce_labels_recovered.csv --results outputs/hard_train/result.json --output outputs/hard_train/metrics_recovered.json
+```
+
+Recovery reproduces the old seeks and matches SHA-256 hashes of the full decoded
+images against sequential frames. It creates a separate CSV only if every label
+has exactly one matching source frame and no label collisions. Ambiguous or
+missing images are reported for review; no approximate matches are accepted.
+It never overwrites the input CSV or existing output/report files. Apply it only
+once, to labels from the old tool and the original unchanged video, using the
+same decoder environment. Do not run it on recovered or newly created labels.
+Use the recovered CSV for further annotation and scoring. Recovery corrects
+indexing, not whether a manually labeled event is a physical floor contact.
+
+## Audit missed bounces and replay fitting from cached detections
+
+```bash
+python -m pickvar.bounce_audit --result outputs/hard_train/result.json --labels data/bounce_labels_recovered.csv --output outputs/hard_train_fit_audit --render
+```
+
+This command reuses the exact measured ball points, timestamps and court
+snapshots. It decodes the source sequentially to recompute shadow evidence,
+then compares the cached window policy with adaptive windows. It does not load
+YOLO or use manual labels inside the fitting algorithm. Keep the source video
+unchanged. Audit expects labels for exactly one cached video.
+
+Outputs include `index.html`, `audit.json`, before/after result and metric JSON,
+per-window traces, and (with `--render`) one frame/trajectory plot per originally
+missed bounce. Results remain separate from the original analysis. A baseline
+replay check verifies that the cached contacts reproduce before reporting a
+comparison; a mismatch fails with an explanation. Replaying a result that already
+uses adaptive windows simply compares that policy with itself.
+
+Per-label reasons are derived from full-track attempts whose central brackets
+lie within two frames of the label. The report selects the furthest gate reached
+and includes all nearby attempts; it does not fit a cropped labeled trajectory,
+which would change the edge windows and could invent an apparent recovery.
+A lack of three measurements on each side is reported separately. Nearby point
+counts do not imply that points share a segment or meet all gap constraints.
+
+On the development clip `hard_train.mp4`, the current replay reproduces the
+9 TP / 1 FP / 19 FN baseline and yields 11 TP / 1 FP / 17 FN with adaptive windows.
+Precision changes from 90% to 91.67%, recall from 32.14% to 39.29%, F1 from 47.37%
+to 55%. Frames 2212 and 3380 are recovered without losing existing matches.
+This is a development result on the clip used for diagnosis, not independent
+validation. Baseline audit classifies 11 of the 19 misses as lacking enough
+nearby points on one side; the remaining gates need targeted review. Do not
+relax them solely to improve this one clip. Keep a second fully labeled video
+separate for validation.
+
+## Offline quality mode
+
+`analyze.video_bounce.quality_mode: true` is now the CLI default. Existing
+`python -m pickvar.video_bounce` commands automatically add this quality pass
+before writing the result and annotated video. Set it to false to retain the
+previous model-only/adaptive linear workflow. This setting applies to the
+separate offline CLI; it does not switch the web/live pipeline.
+
+The pass preserves every original neural observation and adds bounded image
+measurements near those tracks. A grayscale background model identifies compact
+moving components without ball-hue thresholds. A short consistent continuation
+must contain at least two new observations; ambiguous proposals, scene/geometry
+boundaries and long gaps stop extension. No missing position is synthesized.
+Foreground/background recovery is most suited to a stable camera; it is not a
+new trained temporal detector or a guarantee for moving cameras.
+
+These observations use `state: image_det`, `measurement_source: motion_component`,
+`model_conf: null` and `motion_contrast`. Their `conf` is an association score,
+not a neural probability. The renderer draws them orange; original neural
+measurements remain green. Predicted/interpolated points never support fitting.
+Image support is explicitly enabled only in quality mode, each fitted leg still
+needs three measured points, and any window using image support needs at least
+two original/model-confirmed observations. Components never become YOLO labels.
+
+The quality fit also tests a continuous pair of trajectories with shared image
+curvature and a velocity discontinuity. It uses real presentation times,
+requires measured support and a substantial improvement over a single smooth
+arc, and constrains residuals and impulse shape. Linear fitting now uses measured
+neural box size to bound center uncertainty in addition to width/FPS scaling.
+These are image-space candidates, not reconstruction of physical acceleration
+or proof of ground contact.
+
+A local pose model checks all candidate frames. Only overlap with confident
+torso/upper-arm landmarks is used; loose person boxes and feet alone do not
+exclude floor bounces. This context filter can still err under occlusion or
+perspective. Missing local pose weights are recorded as
+`quality_pass.context_available: false`; no weights are downloaded implicitly.
+
+To enhance an existing result without repeating ball YOLO inference:
+
+```bash
+python -m pickvar.enhance_bounces --result outputs/hard_train_fit_audit/result_updated.json --output outputs/hard_train_quality_final --labels data/bounce_labels_recovered.csv --render
+```
+
+Manual labels are used only for scoring after inference. Outputs include the
+new result, before/after metrics, image-measurement cache, annotated MP4 and an
+HTML review with original-frame plots for remaining misses and unmatched
+contacts. `--motion-cache path/to/motion_candidates.json` can replay a cache
+from an earlier pass on the same unmodified video. Quality mode performs extra
+sequential video passes and optional pose inference; it trades processing time
+for measured support. The separate CLI result stores `quality_pass`,
+`contact_people` and all active fit flags for reproduction.
+
+Full, uncached replay on the current development clip preserves 732 neural
+observations and adds 217 image measurements. Against the same 28 recovered
+manual bounce labels, the previous 11 TP / 1 FP / 17 FN becomes
+22 TP / 4 FP / 6 FN. Precision is 84.62%, recall 78.57%, F1 81.48% (previous F1
+55%). This improvement trades three additional unmatched detections for eleven
+recovered bounces; it is not an independent validation result. The six remaining
+misses are frames 101, 778, 1052, 2778, 2824 and 2951. Do not alter manual labels
+to match the detector. Unmatched events need source/label review, and new video
+labels are needed before claiming performance across venues.
+
+Regression checks for the quality pass:
+
+```bash
+python -m unittest discover -s tests -p 'test_bounce*.py'
+python -m unittest discover -s tests -p test_curved_bounce.py
+python -m unittest discover -s tests -p test_motion_recovery.py
+python -m unittest discover -s tests -p test_enhance_bounces.py
+```

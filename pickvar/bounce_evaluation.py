@@ -89,45 +89,73 @@ def evaluate(labels, predictions, tolerance=2):
 def label_video(video, output):
     """Frame-by-frame OpenCV annotator; writes only explicit manual labels."""
     import cv2
+    from .label_frames import SequentialLabelFrames
 
     output = Path(output)
     rows = read_labels(output) if output.exists() else []
     video = str(video)
     existing = {int(r["frame"]): r for r in rows if r["video"] == video and r["type"] != "none"}
     cap = cv2.VideoCapture(video)
+    reader = SequentialLabelFrames(video)
     frame, click = 0, [None, None]
+    dirty, loaded_frame, source = True, None, None
     window = "Bounce labels: a/d step, j/l 10 frames, b bounce, h hit, x delete, q save"
     def on_mouse(event, x, y, flags, param):
+        nonlocal dirty
         if event == cv2.EVENT_LBUTTONDOWN:
             click[:] = [x, y]
+            dirty = True
     try:
         if not cap.isOpened():
             raise ValueError(f"Cannot open video: {video}")
         cv2.namedWindow(window, cv2.WINDOW_AUTOSIZE)
         cv2.setMouseCallback(window, on_mouse)
         while True:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, frame)
-            ok, image = cap.read()
-            if not ok:
-                raise ValueError(f"Cannot read frame {frame}")
-            text = f"frame {frame} | {existing.get(frame, {}).get('type', '')} | click ball then b/h"
-            cv2.putText(image, text, (12, 28), cv2.FONT_HERSHEY_SIMPLEX, .6, (0, 255, 255), 2)
-            cv2.imshow(window, image)
-            key = cv2.waitKey(0) & 0xff
+            if loaded_frame != frame:
+                source = reader.read(frame)
+                loaded_frame = frame
+            if dirty:
+                image = source.copy()
+                label = existing.get(frame)
+                status = label["type"] if label else "unlabeled"
+                text = f"frame {frame} | {status} | labels: {len(existing)} | q: save CSV"
+                if label and label.get("x") not in (None, "") and label.get("y") not in (None, ""):
+                    point = (round(float(label["x"])), round(float(label["y"])))
+                    color = (0, 255, 0) if label["type"] == "bounce" else (255, 180, 0)
+                    cv2.circle(image, point, 12, color, 2, cv2.LINE_AA)
+                    cv2.drawMarker(image, point, color, cv2.MARKER_CROSS, 18, 2)
+                    cv2.putText(image, label["type"].upper(), (point[0]+16, max(18, point[1]-12)),
+                                cv2.FONT_HERSHEY_SIMPLEX, .6, color, 2)
+                if click[0] is not None:
+                    point = tuple(click)
+                    cv2.drawMarker(image, point, (0, 255, 255), cv2.MARKER_CROSS, 24, 1)
+                    cv2.putText(image, "SELECTED - b: bounce / h: hit",
+                                (12, 54), cv2.FONT_HERSHEY_SIMPLEX, .6, (0, 255, 255), 2)
+                cv2.putText(image, text, (12, 28), cv2.FONT_HERSHEY_SIMPLEX, .6, (0, 255, 255), 2)
+                cv2.imshow(window, image)
+                dirty = False
+            # Poll so a mouse click redraws immediately without a keyboard event.
+            key = cv2.waitKey(20) & 0xff
             if key == ord("q"):
                 break
             if key in (ord("b"), ord("h")):
                 existing[frame] = dict(video=video, frame=frame, type="bounce" if key == ord("b") else "hit",
                                        x=click[0] if click[0] is not None else "",
                                        y=click[1] if click[1] is not None else "")
+                click[:] = [None, None]
+                dirty = True
             elif key == ord("x"):
                 existing.pop(frame, None)
+                click[:] = [None, None]
+                dirty = True
             elif key in (ord("a"), ord("d"), ord("j"), ord("l")):
                 delta = {ord("a"): -1, ord("d"): 1, ord("j"): -10, ord("l"): 10}[key]
                 frame = min(max(0, frame+delta), max(0, int(cap.get(cv2.CAP_PROP_FRAME_COUNT))-1))
                 click[:] = [None, None]
+                dirty = True
     finally:
         cap.release()
+        reader.release()
         cv2.destroyAllWindows()
     # Explicit q saves the reviewed clip. Existing labels for other videos survive.
     saved = [r for r in rows if r["video"] != video]+[existing[f] for f in sorted(existing)]
@@ -146,6 +174,10 @@ def main():
     label = commands.add_parser("label")
     label.add_argument("--video", required=True)
     label.add_argument("--labels", required=True)
+    recover = commands.add_parser("recover-seek-labels", help="Recover labels from the old random-seek annotator")
+    recover.add_argument("--labels", required=True)
+    recover.add_argument("--output", required=True)
+    recover.add_argument("--report", required=True)
     score = commands.add_parser("evaluate")
     score.add_argument("--labels", required=True)
     score.add_argument("--results", nargs="+", required=True, help="video_bounce result.json files")
@@ -154,6 +186,11 @@ def main():
     args = parser.parse_args()
     if args.command == "label":
         label_video(args.video, args.labels)
+        return
+    if args.command == "recover-seek-labels":
+        from .label_frames import recover_seek_labels
+        report = recover_seek_labels(args.labels, args.output, args.report)
+        print(f"Recovered {len(report['mappings'])} labels; changed {report['changed_labels']} frames")
         return
     labels = read_labels(args.labels)
     predictions, seen = [], set()
