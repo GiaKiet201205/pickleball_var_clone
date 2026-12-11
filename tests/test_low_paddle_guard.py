@@ -13,7 +13,7 @@ class LowPaddleGuardTests(unittest.TestCase):
 
     def test_low_racket_and_floor_are_different(self):
         pose=self.pose()
-        racket=dict(frame=30,image_xy=[158,262])
+        racket=dict(frame=30,image_xy=[155,250])
         self.assertEqual(final_paddle_flag(racket,[pose],[],1.,30),"low_racket_proximity")
         floor=dict(frame=30,image_xy=[175,295])
         self.assertIsNone(final_paddle_flag(floor,[pose],[],1.,30))
@@ -29,6 +29,10 @@ class LowPaddleGuardTests(unittest.TestCase):
         # Here the point is near the ankle and below the above-feet threshold:
         # even a nearby hit cannot establish which contact occurred.
         self.assertIsNone(final_paddle_flag(event,[pose],[hit],1.,30))
+        low=dict(frame=30,image_xy=[161,273])
+        real=dict(hit,image_xy=low['image_xy'])
+        self.assertIsNone(final_paddle_flag(low,[pose],[dict(real,source='trajectory_inference')],1.,30))
+        self.assertEqual(final_paddle_flag(low,[pose],[real],1.,30),'near_observed_racket_contact')
 
 
 if __name__=="__main__":unittest.main()
