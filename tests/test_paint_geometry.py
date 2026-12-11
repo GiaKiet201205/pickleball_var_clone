@@ -77,5 +77,27 @@ class PaintGeometryTests(unittest.TestCase):
         self.assertIsNone(select_base_projection({6:p},[6],span,20,30))
         self.assertEqual(select_base_projection({6:p},[6],span,7,30),p)
 
+    def test_fitted_contact_recovery(self):
+        from pickvar.contact_proxy import fitted_support,fitted_bottom
+        track={f:dict(f=f,x=50+f,y=40,seg=1,state="det",conf=.8,t=f/30) for f in (7,8,10,11)}
+        fit=dict(center_image_xy=[59,45],contact_frame=9.,
+                 support_frames=[7,8,10,11],bracket_frames=[8,10],
+                 fit_residual_px=.5,leg_mismatch_px=.5)
+        e=dict(source="fitted_side_floor",proposal_status="retained",frame=9,frame_exact=9.,
+               image_xy=[59,45],scene_id=1,original_ground_evidence="measured_flight_break",measured_fit=fit)
+        spans=[dict(start=0,end=20,scene_id=1)]
+        self.assertIs(fitted_support(e,track,spans,30,1.),fit)
+        cache={f:[dict(box=[track[f]["x"]-2,38,track[f]["x"]+2,42],
+                       center=[track[f]["x"],40],clipped=False,conf=.8,origin="full")] for f in (8,10)}
+        out=fitted_bottom(e,fit,track,cache,1.)
+        self.assertEqual(out["status"],"fitted_proxy")
+        self.assertEqual(out["contact_image_xy"],[59.,47.])
+        self.assertGreater(out["extra_margin_px"],2.)
+        self.assertIsNone(fitted_bottom(e,fit,track,{8:cache[8]},1.))
+        self.assertIsNone(fitted_support(dict(e,proposal_status="deferred"),track,spans,30,1.))
+        self.assertIsNone(fitted_support(e,track,[dict(start=9,end=20,scene_id=1)],30,1.))
+        track[10]["seg"]=2
+        self.assertIsNone(fitted_support(e,track,spans,30,1.))
+
 
 if __name__=="__main__":unittest.main()

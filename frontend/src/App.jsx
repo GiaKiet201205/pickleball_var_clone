@@ -623,12 +623,12 @@ function App() {
             {nearCalls.length ? <div className="near-call-list">{nearCalls.map((event,index) => (
               <button type="button" className="near-call-event" key={`${event.frame}-${index}`} onClick={()=>openLandingReview(event.ground_time ?? event.t)}>
                 <strong className={`call-verdict call-${event.verdict.toLowerCase()}`}>{binaryUpload ? `${event.decision_code} — ${event.verdict}` : event.verdict}</strong>
-                <span>{landingReason(event.rule_reason)}{binaryUpload ? ' · Ước lượng' : event.needs_review ? ' · Cần xem lại' : ''}<small> · VAR 0.25×</small></span>
+                <span>{landingReason(event.rule_reason)}{binaryUpload ? (event.contact_method==='bracketed_bbox_fitted_bottom' ? ' · Fit quỹ đạo' : ' · Ước lượng') : event.needs_review ? ' · Cần xem lại' : ''}<small> · VAR 0.25×</small></span>
                 <time>{formatTime(event.ground_time ?? event.t)}</time>
               </button>
             ))}</div> : <p className="near-court-empty">Chưa phát hiện điểm nảy có đủ quỹ đạo và hình sân để đưa ra IN/OUT.</p>}
             <p className="near-court-status">{binaryUpload ? '1 = IN, 2 = OUT. Đây là ước lượng từ một camera, không phải xác nhận điểm chạm chính thức. Tình huống thiếu bằng chứng không phát hành kết quả.' : 'IN/OUT là đánh giá tự động từ video. Bấm vào pha bóng để kiểm tra ở 0.25×. Bóng còn đang bay không được tính là chạm sân.'}</p>
-            {binaryUpload && job?.state==='completed' && result?.meta?.landing_diagnostics && <p className="near-court-status">Ứng viên nảy: {result.meta.landing_diagnostics.retained} · Tạm hoãn: {result.meta.landing_diagnostics.deferred} · Có điểm chạm ước lượng: {result.meta.landing_diagnostics.measured_contact} · Có IN/OUT: {result.meta.landing_diagnostics.published}</p>}
+            {binaryUpload && job?.state==='completed' && result?.meta?.landing_diagnostics && <p className="near-court-status">Ứng viên nảy: {result.meta.landing_diagnostics.retained} · Tạm hoãn: {result.meta.landing_diagnostics.deferred} · Có điểm chạm ước lượng: {result.meta.landing_diagnostics.measured_contact + (result.meta.landing_diagnostics.fitted_contact ?? 0)} · Có IN/OUT: {result.meta.landing_diagnostics.published}</p>}
             {binaryUpload && job?.state==='completed' && <p className="near-court-status">Ứng viên chưa đủ hình học: {result?.meta?.without_binary_estimate ?? 0}</p>}
           </article>
 

@@ -607,7 +607,7 @@ def _run_analysis(
                 if (row["frame"],row["source"]) in published:continue
                 status=row["geometry"]["geometric_status"]
                 reason=row["geometry"]["reason"]
-                if row["proxy_status"]!="proxy":reason="proxy:"+row["proxy_status"]
+                if row["proxy_status"] not in ("proxy","fitted_proxy"):reason="proxy:"+row["proxy_status"]
                 elif status=="CLOSE":reason="close_to_boundary"
                 elif status in ("IN","OUT") and "diagnostic_binary_code" not in row:reason="band_disagreement"
                 elif "diagnostic_binary_code" in row:reason="publication_mismatch"
@@ -615,6 +615,7 @@ def _run_analysis(
             if len(retained)>len(geometry["rows"]):blocked["missing_geometry_row"]+=len(retained)-len(geometry["rows"])
             diagnostic=dict(retained=len(retained),deferred=len(deferred),
                 measured_contact=sum(row["proxy_status"]=="proxy" for row in geometry["rows"]),
+                fitted_contact=sum(row["proxy_status"]=="fitted_proxy" for row in geometry["rows"]),
                 geometry_rows=len(geometry["rows"]),published=len(landing_estimates),
                 blocked=dict(blocked),deferred_reasons=dict(Counter(e.get("review_reason","unspecified") for e in deferred)))
             result["meta"]["landing_diagnostics"]=diagnostic
@@ -626,7 +627,7 @@ def _run_analysis(
                     "snapshot",row["snapshot_frame"],"geometry",row["geometry"]["geometric_status"],
                     row["geometry"]["reason"],"bands",row["sensitivity"],
                     "code",row.get("diagnostic_binary_code"),
-                    "half",row["geometry"].get("court_half"),
+                    "half",row["geometry"].get("court_half"),"recovery",row.get("recovery_reason"),"extra_margin",row.get("extra_margin_px"),
                     "outer",row.get("outer_measurement"),flush=True)
             if len(geometry["rows"])>20:print("[VAR] remaining rows omitted:",len(geometry["rows"])-20,flush=True)
             # Retained proposals are not certified ground contacts. Never let

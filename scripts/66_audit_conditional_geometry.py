@@ -160,7 +160,7 @@ def main():
             frame_points=[]
             for event in wanted[f]:
                 pp=(retained.get(f,{}) if event["proposal_status"]=="retained" else deferred.get(f,{}).get("proxy",{}))
-                if pp.get("status")=="proxy":frame_points.append(pp.get("contact_image_xy"))
+                if pp.get("status") in ("proxy","fitted_proxy"):frame_points.append(pp.get("contact_image_xy"))
                 mark=labels.get(id(event))
                 if mark is not None:frame_points.append(mark.get("image_xy"))
             base_projection=select_base_projection(base_snaps,base_keys,spans,f,meta["fps"])
@@ -176,15 +176,17 @@ def main():
                 proxy=retained.get(f,{}) if status=="retained" else deferred.get(f,{}).get("proxy",{})
                 if proxy and (proxy.get("candidate_image_xy")!=e["image_xy"] or proxy.get("source")!=e["source"]):
                     raise SystemExit(f"Contact mismatch: {f}")
-                point=proxy.get("contact_image_xy") if proxy.get("status")=="proxy" else None
+                point=proxy.get("contact_image_xy") if proxy.get("status") in ("proxy","fitted_proxy") else None
+                margin_extra=float(proxy.get("extra_margin_px",0.)) if proxy.get("status")=="fitted_proxy" else 0.
+                if proxy.get("status")=="fitted_proxy" and (not np.isfinite(margin_extra) or margin_extra<=0):point=None;margin_extra=0.
                 manual=labels.get(id(e));click=manual.get("image_xy") if manual else None
-                result=classify(point,bands[1]);reference=classify(click,bands[1])
+                result=classify(point,bands[1]+margin_extra);reference=classify(click,bands[1])
                 row=dict(frame=f,source=e["source"],proposal_status=status,deferred_reason=e.get("review_reason"),
                          contact=point,manual_floor_click=click,matched_manual_bounce=manual is not None,
                          snapshot_frame=k,edges=edges,kitchen_edges=extra,kitchen_edge_measurement=reasons,
                          inferred_kitchen_display_only=inferred,
                          proxy_status=proxy.get("status","not_audited"),geometry=result,manual_geometry=reference,
-                         sensitivity={str(b):classify(point,b)["geometric_status"] for b in bands},
+                         sensitivity={str(b):classify(point,b+margin_extra)["geometric_status"] for b in bands},
                          verdict="UNKNOWN",ground_contact="unconfirmed",review_only=True)
                 if a.full_court:
                     row["far_half_audit"]=dict(attempted=far_attempted,edges=far_edges,kitchen_edges=far_extra,

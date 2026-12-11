@@ -458,16 +458,21 @@ def estimate_retained_geometry(video,events,proxies,snapshots,meta,check=None,ba
             proxy=by_key.get((f,e["source"]),{})
             if proxy and proxy.get("candidate_image_xy")!=e.get("image_xy"):
                 raise ValueError(f"Contact proxy mismatch: {f}")
-            point=proxy.get("contact_image_xy") if proxy.get("status")=="proxy" else None
-            pairs.append((e,point,proxy.get("status","not_audited")))
+            point=proxy.get("contact_image_xy") if proxy.get("status") in ("proxy","fitted_proxy") else None
+            extra=float(proxy.get("extra_margin_px",0.)) if proxy.get("status")=="fitted_proxy" else 0.
+            if proxy.get("status")=="fitted_proxy" and (not np.isfinite(extra) or extra<=0):point=None;extra=0.
+            pairs.append((e,point,proxy,extra))
         base_projection=select_base_projection(base_snaps,base_keys,spans,f,meta["fps"])
-        data=measure_full_court(image,projection,[p for _,p,_ in pairs],scale,base_projection=base_projection)
-        for e,point,proxy_status in pairs:
-            result=classify_point(data,point,bands[1],scale,valid=projection is not None)
-            sensitivity={str(b):classify_point(data,point,b,scale,valid=projection is not None)["geometric_status"] for b in bands}
+        data=measure_full_court(image,projection,[p for _,p,_,_ in pairs],scale,base_projection=base_projection)
+        for e,point,proxy,extra in pairs:
+            proxy_status=proxy.get("status","not_audited")
+            result=classify_point(data,point,bands[1]+extra,scale,valid=projection is not None)
+            sensitivity={str(b):classify_point(data,point,b+extra,scale,valid=projection is not None)["geometric_status"] for b in bands}
             code=stable_binary_code("retained",result["geometric_status"],sensitivity)
             row=dict(frame=f,source=e["source"],snapshot_frame=k,contact=point,proxy_status=proxy_status,
-                     geometry=result,sensitivity=sensitivity,estimated=True,review_only=True)
+                     geometry=result,sensitivity=sensitivity,estimated=True,review_only=True,
+                     contact_method=proxy.get("method"),extra_margin_px=extra)
+            if proxy.get("recovery_reason"):row["recovery_reason"]=proxy["recovery_reason"]
             if "outer_measurement" in data:row["outer_measurement"]=data["outer_measurement"]
             if code is not None:row["diagnostic_binary_code"]=code
             rows.append(row)
@@ -508,6 +513,7 @@ def public_landing_estimates(events,geometry_result):
             verdict=verdict,decision_code=code,estimated=True,needs_review=True,
             review_only=True,ground_contact=e.get("ground_contact","unconfirmed"),
             result_kind="single_camera_estimate",court_half=row["geometry"].get("court_half"),
+            contact_method=row.get("contact_method"),
             rule_reason="inside_court" if code==1 else "outside_court",
             line_call_confidence="estimated"))
     return sorted(result,key=lambda e:e["frame_exact"])

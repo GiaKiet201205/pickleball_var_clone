@@ -100,7 +100,12 @@ def fitted_side_landings(ball,events,players,fps,motion_samples=None):
             result.append(dict(type='bounce',source='fitted_side_floor',frame=round(frame),frame_exact=frame,t=float(time),
                                image_xy=point.tolist(),ground_frame=frame,ground_time=float(time),ground_contact='estimated',
                                ground_evidence='measured_flight_break',needs_review=True,confidence='low',
-                               floor_strength=smooth_error/(split_error+.2)))
+                               floor_strength=smooth_error/(split_error+.2),
+                               measured_fit=dict(center_image_xy=point.tolist(),contact_frame=frame,
+                                   support_frames=[int(p['f']) for p in samples],
+                                   bracket_frames=[int(samples[count-1]['f']),int(samples[count]['f'])],
+                                   fit_residual_px=float(np.sqrt(np.mean(np.sum((xy-split)**2,axis=1)))),
+                                   leg_mismatch_px=float(np.linalg.norm(pin-pout)))))
     return consolidate_floor_contacts(result+curved_side_landings(ball,events,players,fps,motion_samples),ball,fps)
 
 

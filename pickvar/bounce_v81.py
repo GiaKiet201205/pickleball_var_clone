@@ -520,7 +520,7 @@ def _review_event(e,spans,fps,status,reason=None):
     if reason:out["review_reason"]=reason
     if e.get("ground_evidence"):out["original_ground_evidence"]=e["ground_evidence"]
     if e.get("ground_contact"):out["original_ground_contact"]=e["ground_contact"]
-    for key in ("original_frame","evidence_frames","original_evidence"):
+    for key in ("original_frame","evidence_frames","original_evidence","measured_fit"):
         if key in e:out[key]=e[key]
     return out
 

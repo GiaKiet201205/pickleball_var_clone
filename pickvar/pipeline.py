@@ -435,10 +435,12 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     if contact_enabled:
         from .contact_proxy import estimate_contacts
         tick=time.perf_counter()
-        contact_result=estimate_contacts(video,v81_result["retained"],ball,detector,info["width"],info["height"],check)
+        contact_result=estimate_contacts(video,v81_result["retained"],ball,detector,info["width"],info["height"],check,
+            fps=fps,spans=analysis_spans,recover_fitted=full_geometry_enabled)
         timing["contact_proxy"]+=time.perf_counter()-tick
         observations["contact_proxy_frames"]=contact_result["inference_frames"]
         observations["contact_proxy_available"]=sum(r["status"]=="proxy" for r in contact_result["rows"])
+        observations["contact_fitted_proxy_available"]=sum(r["status"]=="fitted_proxy" for r in contact_result["rows"])
     full_geometry_result=None
     if full_geometry_enabled:
         from .paint_geometry import estimate_retained_geometry
