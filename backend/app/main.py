@@ -625,7 +625,9 @@ def _run_analysis(
                 print("[VAR] frame",row["frame"],"source",row["source"],"proxy",row["proxy_status"],
                     "snapshot",row["snapshot_frame"],"geometry",row["geometry"]["geometric_status"],
                     row["geometry"]["reason"],"bands",row["sensitivity"],
-                    "code",row.get("diagnostic_binary_code"),flush=True)
+                    "code",row.get("diagnostic_binary_code"),
+                    "half",row["geometry"].get("court_half"),
+                    "outer",row.get("outer_measurement"),flush=True)
             if len(geometry["rows"])>20:print("[VAR] remaining rows omitted:",len(geometry["rows"])-20,flush=True)
             # Retained proposals are not certified ground contacts. Never let
             # their internal UNKNOWN or legacy verdict escape as an actual call.

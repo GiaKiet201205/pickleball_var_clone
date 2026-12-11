@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from pickvar.paint_geometry import stable_binary_code,service_geometry,select_snapshot,far_projection,public_landing_estimates
+from pickvar.paint_geometry import stable_binary_code,service_geometry,select_snapshot,far_projection,public_landing_estimates,outer_polygon,outer_polygon_geometry,classify_point,select_base_projection
 from pickvar.court import COURT_W,COURT_L
 
 
@@ -43,6 +43,39 @@ class PaintGeometryTests(unittest.TestCase):
         self.assertEqual([(e["frame"],e["decision_code"],e["verdict"]) for e in output],[(1,1,"IN"),(2,2,"OUT")])
         self.assertTrue(all(e["estimated"] and e["ground_contact"]=="unconfirmed" for e in output))
         self.assertEqual(events[0]["verdict"],"UNKNOWN")
+
+    def test_complete_outer_outline(self):
+        seed=[[0,0],[100,0],[100,100],[0,100]]
+        lines={"far_baseline":[0,1,0],"right":[-1,0,100],
+               "near_baseline":[0,-1,100],"left":[1,0,0]}
+        edges={name:{"negative_edge":{"line":line}} for name,line in lines.items()}
+        poly=outer_polygon(edges,seed,1.)
+        self.assertIsNotNone(poly)
+        for point,status in (([50,50],"IN"),([112,112],"OUT"),([99,50],"CLOSE")):
+            self.assertEqual(outer_polygon_geometry([poly],point,5)["geometric_status"],status)
+        missing=dict(edges);missing.pop("right")
+        self.assertIsNone(outer_polygon(missing,seed,1.))
+        wrong=dict(edges);wrong["right"]={"negative_edge":{"line":[1,0,-100]}}
+        self.assertIsNone(outer_polygon(wrong,seed,1.))
+        conflict=dict(poly,lines=dict(poly["lines"],right=[-1,0,120]))
+        self.assertEqual(outer_polygon_geometry([poly,conflict],[110,50],5)["geometric_status"],"CLOSE")
+
+    def test_outer_fallback_preserves_net_guard(self):
+        data=dict(net=[0,1,-10],edges={},kitchen={},far_net=None,
+                  outer_polygons=[dict(lines={"left":[1,0,0],"right":[-1,0,100],
+                                             "far_baseline":[0,1,0],"near_baseline":[0,-1,100]})])
+        self.assertEqual(classify_point(data,[50,50],5,1)["geometric_status"],"IN")
+        self.assertEqual(classify_point(data,[50,12],5,1)["geometric_status"],"UNKNOWN")
+        self.assertEqual(classify_point(data,[50,50],5,1,valid=False)["geometric_status"],"UNKNOWN")
+        self.assertEqual(classify_point(data,[50,50],5,1,full_court=False)["geometric_status"],"UNKNOWN")
+
+    def test_base_seed_freshness(self):
+        p={"H":np.eye(3).tolist(),"orientation":"baseline"}
+        span=[{"start":5,"end":30,"scene_id":1}]
+        self.assertIsNone(select_base_projection({4:p},[4],span,6,30))
+        self.assertIsNone(select_base_projection({6:dict(p,geometry_held=True)},[6],span,7,30))
+        self.assertIsNone(select_base_projection({6:p},[6],span,20,30))
+        self.assertEqual(select_base_projection({6:p},[6],span,7,30),p)
 
 
 if __name__=="__main__":unittest.main()

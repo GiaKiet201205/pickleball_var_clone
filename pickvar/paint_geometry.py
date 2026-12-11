@@ -269,7 +269,103 @@ def select_snapshot(snapshots,keys,spans,frame,fps):
     return k,snap.get("projection") if valid else None
 
 
-def measure_full_court(image,projection,points,scale,full_court=True):
+OUTER_NAMES=("far_baseline","right","near_baseline","left")
+OUTER_RECOVERY_REASONS=("missing_measured_edges","edge_extension_not_supported")
+
+
+def select_base_projection(snapshots,keys,spans,frame,fps):
+    """Independent search seed from the original full court detector.
+    Never cross a scene or borrow a held/stale geometry as measured paint.
+    """
+    i=bisect.bisect_right(keys,frame)-1
+    if i<0:return None
+    k=keys[i]
+    span=next((s for s in spans if s["start"]<=frame<=s["end"]),None)
+    p=snapshots.get(k)
+    if (p is None or span is None or k<span["start"]
+            or frame-k>max(1,round(fps*.25)) or p.get("geometry_held")
+            or p.get("orientation","baseline")!="baseline"):
+        return None
+    return p if p.get("H") is not None else None
+
+
+def outer_polygon(edges,seed_corners,scale):
+    """Validate four directly measured outer lines as a convex court.
+    The reference corners constrain the fit, not the final signed distances.
+    """
+    if not all(edges.get(name) for name in OUTER_NAMES):return None
+    seed=np.asarray(seed_corners,float)
+    if seed.shape!=(4,2) or not np.isfinite(seed).all():return None
+    interior=np.mean(seed,axis=0)
+    lines=[]
+    for name in OUTER_NAMES:
+        line=np.asarray(edges[name]["negative_edge"]["line"],float)
+        if line.shape!=(3,) or not np.isfinite(line).all():return None
+        norm=np.linalg.norm(line[:2])
+        if norm<1e-8:return None
+        line=line/norm
+        if float(line@np.r_[interior,1.])<=0:return None
+        lines.append(line)
+    corners=[]
+    for i in range(4):
+        q=np.cross(lines[i-1],lines[i])
+        if not np.isfinite(q).all() or abs(q[2])<1e-8:return None
+        corners.append(q[:2]/q[2])
+    corners=np.asarray(corners,float)
+    if not np.isfinite(corners).all() or not cv2.isContourConvex(corners.astype(np.float32)):return None
+    a=cv2.contourArea(seed.astype(np.float32),oriented=True)
+    b=cv2.contourArea(corners.astype(np.float32),oriented=True)
+    if abs(a)<1 or not .75<=b/a<=1.25:return None
+    if np.linalg.norm(corners-seed,axis=1).max()>max(12.,18*scale):return None
+    if any(float(line@np.r_[np.mean(corners,axis=0),1.])<=0 for line in lines):return None
+    return dict(lines={name:line.tolist() for name,line in zip(OUTER_NAMES,lines)},corners=corners.tolist())
+
+
+def measure_outer_polygon(image,projection,scale):
+    """Same-frame V1/V2 measurements of the actual outer painted boundary.
+    Unlike service-box geometry, kitchen is not required for rally IN/OUT.
+    """
+    if projection is None:return None,[]
+    try:
+        seed=CourtHomography(projection["H"]).court_to_image(
+            [[0,COURT_L],[COURT_W,COURT_L],[COURT_W,0],[0,0]])
+    except (ValueError,np.linalg.LinAlgError):
+        return None,[]
+    if not np.isfinite(seed).all() or not cv2.isContourConvex(seed.astype(np.float32)):return None,[]
+    gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY).astype(np.float32)
+    sat=cv2.cvtColor(image,cv2.COLOR_BGR2HSV)[:,:,1]
+    from .line_edges_local import fit_edges_local
+    edges={}
+    for i,name in enumerate(OUTER_NAMES):
+        a,b=seed[i],seed[(i+1)%4]
+        fit=fit_edges(gray,sat,a,b,scale,min_length=30)
+        if fit is None:fit=fit_edges_local(gray,sat,a,b,scale,min_length=30)
+        edges[name]=fit
+    missing=[name for name in OUTER_NAMES if edges[name] is None]
+    return outer_polygon(edges,seed,scale),missing
+
+
+def outer_polygon_geometry(polygons,point,band):
+    """A convex, fully measured outline is a set of four half-planes.
+    No perpendicular foot on a short service segment is required.
+    Conflicting independently seeded measurements are not resolved by guessing.
+    """
+    if not polygons:return dict(geometric_status="UNKNOWN",reason="outer_polygon_unavailable")
+    p=np.asarray(point,float)
+    if p.shape!=(2,) or not np.isfinite(p).all():
+        return dict(geometric_status="UNKNOWN",reason="invalid_point")
+    margins=[]
+    for poly in polygons:
+        margins.append(min(distance(line,p) for line in poly["lines"].values()))
+    if not np.isfinite(margins).all():return dict(geometric_status="UNKNOWN",reason="invalid_distance")
+    low=min(margins);high=max(margins)
+    status="IN" if low>band else "OUT" if high< -band else "CLOSE"
+    return dict(geometric_status=status,reason="measured_outer_polygon_review_only",
+                scope="full_outer_polygon",signed_margin_px=[round(low,3),round(high,3)],
+                measured_outline_count=len(polygons),review_band_px=band)
+
+
+def measure_full_court(image,projection,points,scale,full_court=True,base_projection=None):
     data=dict(edges={},kitchen={},reasons={},net=None,far_edges={},far_kitchen={},
               far_reasons={},far_net=None,far_attempted=False)
     if projection is None:return data
@@ -285,10 +381,21 @@ def measure_full_court(image,projection,points,scale,full_court=True):
         data["far_edges"]=audit_frame(image,rotated,local_contrast=True)
         data["far_kitchen"],data["far_reasons"]=measure(image,far_hom,data["far_edges"],scale,local_contrast=True)
         data["far_net"]=net_reference(far_hom)
+    # Keep the established path as first choice. Refit a complete outer
+    # outline only if it failed for missing edges or short segment support.
+    if full_court and any(_classify_half_point(data,p,b*scale,scale)["reason"] in OUTER_RECOVERY_REASONS
+                          for p in points if p is not None for b in (3,5,8)):
+        data["outer_polygons"]=[]
+        data["outer_measurement"]={}
+        for label,seed in (("refined",projection),("base",base_projection)):
+            if seed is None:continue
+            poly,missing=measure_outer_polygon(image,seed,scale)
+            data["outer_measurement"][label]=dict(valid=poly is not None,missing=missing)
+            if poly is not None:data["outer_polygons"].append(poly)
     return data
 
 
-def classify_point(data,point,band,scale,full_court=True,valid=True):
+def _classify_half_point(data,point,band,scale,full_court=True,valid=True):
     def unknown(reason):return dict(geometric_status="UNKNOWN",reason=reason)
     if point is None:return unknown("contact_unavailable")
     if not valid:return unknown("geometry_unavailable")
@@ -306,6 +413,17 @@ def classify_point(data,point,band,scale,full_court=True,valid=True):
     return dict(result,court_half="near") if full_court else result
 
 
+def classify_point(data,point,band,scale,full_court=True,valid=True):
+    result=_classify_half_point(data,point,band,scale,full_court=full_court,valid=valid)
+    if (full_court and result["reason"] in OUTER_RECOVERY_REASONS
+            and data.get("outer_polygons")):
+        fallback=outer_polygon_geometry(data["outer_polygons"],point,band)
+        fallback["original_reason"]=result["reason"]
+        fallback["court_half"]=result.get("court_half")
+        return fallback
+    return result
+
+
 def stable_binary_code(proposal_status,status,sensitivity):
     """Binary estimate only when all three diagnostic bands agree."""
     if proposal_status=="retained" and status in ("IN","OUT") and len(sensitivity)==3 and set(sensitivity.values())=={status}:
@@ -313,7 +431,7 @@ def stable_binary_code(proposal_status,status,sensitivity):
     return None
 
 
-def estimate_retained_geometry(video,events,proxies,snapshots,meta,check=None):
+def estimate_retained_geometry(video,events,proxies,snapshots,meta,check=None,base_snapshots=None):
     """Read original frames at retained proposals; never infer or write media.
 
     Output estimates are separate from official events. No manual annotations.
@@ -325,6 +443,8 @@ def estimate_retained_geometry(video,events,proxies,snapshots,meta,check=None):
     snaps={int(k):v for k,v in snapshots.items()}
     keys=sorted(snaps)
     spans=meta["analysis_spans"]
+    base_snaps={int(k):v for k,v in (base_snapshots or {}).items()}
+    base_keys=sorted(base_snaps)
     wanted={}
     for event in events:
         if event.get("proposal_status")=="retained":
@@ -340,13 +460,15 @@ def estimate_retained_geometry(video,events,proxies,snapshots,meta,check=None):
                 raise ValueError(f"Contact proxy mismatch: {f}")
             point=proxy.get("contact_image_xy") if proxy.get("status")=="proxy" else None
             pairs.append((e,point,proxy.get("status","not_audited")))
-        data=measure_full_court(image,projection,[p for _,p,_ in pairs],scale)
+        base_projection=select_base_projection(base_snaps,base_keys,spans,f,meta["fps"])
+        data=measure_full_court(image,projection,[p for _,p,_ in pairs],scale,base_projection=base_projection)
         for e,point,proxy_status in pairs:
             result=classify_point(data,point,bands[1],scale,valid=projection is not None)
             sensitivity={str(b):classify_point(data,point,b,scale,valid=projection is not None)["geometric_status"] for b in bands}
             code=stable_binary_code("retained",result["geometric_status"],sensitivity)
             row=dict(frame=f,source=e["source"],snapshot_frame=k,contact=point,proxy_status=proxy_status,
                      geometry=result,sensitivity=sensitivity,estimated=True,review_only=True)
+            if "outer_measurement" in data:row["outer_measurement"]=data["outer_measurement"]
             if code is not None:row["diagnostic_binary_code"]=code
             rows.append(row)
     if wanted:

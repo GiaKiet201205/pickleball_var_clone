@@ -444,7 +444,8 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         from .paint_geometry import estimate_retained_geometry
         tick=time.perf_counter()
         full_geometry_result=estimate_retained_geometry(video,v81_result["retained"],contact_result["rows"],paint_history,
-            dict(width=info["width"],height=info["height"],fps=fps,analysis_spans=analysis_spans),check)
+            dict(width=info["width"],height=info["height"],fps=fps,analysis_spans=analysis_spans),check,
+            base_snapshots=near.history if near is not None else None)
         timing["full_court_geometry"]+=time.perf_counter()-tick
         observations["binary_geometry_estimates"]=sum(full_geometry_result["diagnostic_binary_counts"].values())
     elapsed = time.perf_counter()-started

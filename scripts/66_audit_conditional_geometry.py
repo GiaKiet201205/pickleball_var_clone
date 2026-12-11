@@ -69,7 +69,7 @@ def reviewed_status(row):
     return row["geometry"]["geometric_status"]
 
 
-from pickvar.paint_geometry import (far_projection,select_snapshot,measure_full_court,classify_point,stable_binary_code,estimate_retained_geometry)
+from pickvar.paint_geometry import (far_projection,select_snapshot,measure_full_court,classify_point,stable_binary_code,estimate_retained_geometry,select_base_projection)
 
 
 def main():
@@ -93,7 +93,7 @@ def main():
         report=json.loads(a.report.read_text())
         run=report["pipeline"]["unfiltered"]
         result=estimate_retained_geometry(report["video"],run["bounce_v81"]["retained"],
-            run["contact_proxy"]["rows"],run["near_paint"]["snapshots"],run["meta"])
+            run["contact_proxy"]["rows"],run["near_paint"]["snapshots"],run["meta"],base_snapshots=run.get("court_projections"))
         for row in result["rows"]:
             print("Frame",row["frame"],"| geometry:",row["geometry"]["geometric_status"],
                   row["geometry"]["reason"],"| half:",row["geometry"].get("court_half"),
@@ -134,6 +134,8 @@ def main():
     labels={id(e):marks[i] for i,(e,_) in matched.items()}
     snaps={int(k):v for k,v in run["near_paint"]["snapshots"].items()};keys=sorted(snaps)
     spans=meta["analysis_spans"];bands=[3*scale,5*scale,8*scale]
+    base_snaps={int(k):v for k,v in run.get("court_projections",{}).items()}
+    base_keys=sorted(base_snaps)
     wanted={}
     for e in events:wanted.setdefault(int(e["frame"]),[]).append(e)
     if a.frames is not None:
@@ -161,7 +163,8 @@ def main():
                 if pp.get("status")=="proxy":frame_points.append(pp.get("contact_image_xy"))
                 mark=labels.get(id(event))
                 if mark is not None:frame_points.append(mark.get("image_xy"))
-            data=measure_full_court(im,projection,frame_points,scale,full_court=a.full_court)
+            base_projection=select_base_projection(base_snaps,base_keys,spans,f,meta["fps"])
+            data=measure_full_court(im,projection,frame_points,scale,full_court=a.full_court,base_projection=base_projection)
             edges,extra,reasons,net=(data[k] for k in ("edges","kitchen","reasons","net"))
             far_edges,far_extra,far_reasons,far_net,far_attempted=(data[k] for k in ("far_edges","far_kitchen","far_reasons","far_net","far_attempted"))
             inferred=inferred_kitchen_edges(edges,extra,net)
