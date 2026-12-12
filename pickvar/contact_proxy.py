@@ -74,7 +74,8 @@ def fitted_support(event,track,spans,fps,scale,*,diagnostics=None,weak_floor=Non
     def blocked(reason):
         if diagnostics is not None:diagnostics["reason"]=reason
         return None
-    if event.get("source") not in ("fitted_side_floor","timed_gap_floor","occluded_gap_floor","measured_rally_floor") or event.get("proposal_status")!="retained":return blocked("not_retained_fit")
+    if event.get("marker_only"):return blocked("review_marker_only")
+    if event.get("source") not in ("fitted_side_floor","timed_gap_floor","occluded_gap_floor","measured_rally_floor","short_exit_floor") or event.get("proposal_status")!="retained":return blocked("not_retained_fit")
     if event.get("original_ground_evidence")!="measured_flight_break":return blocked("missing_flight_evidence")
     fit=event.get("measured_fit")
     if not fit:return blocked("missing_fit_metadata")
@@ -87,6 +88,8 @@ def fitted_support(event,track,spans,fps,scale,*,diagnostics=None,weak_floor=Non
     if len(fs)<4 or sorted(set(fs))!=fs or left not in fs or right not in fs:return blocked("invalid_fit_support")
     split=fs.index(right)
     if split<2 or len(fs)-split<2 or fs[split-1]!=left:return blocked("invalid_fit_support")
+    if event.get("source")=="short_exit_floor" and (split<4 or len(fs)-split!=2 or not event.get("short_exit_estimate")):
+        return blocked("invalid_short_exit_support")
     occluded=event.get("source")=="occluded_gap_floor"
     limit=min(10,max(3,round(fps*.30))) if occluded else min(4,max(2,round(fps*.12)))
     if not left<exact<right or right-left>limit:return blocked("bracket_frame_gap")
@@ -179,7 +182,7 @@ def estimate_contacts(video,events,ball,detector,width,height,check=None,*,fps=N
     for e in events:
         f=int(e["frame"])
         row=estimate_bottom(e,track.get(f),cache.get(f,[]),scale)
-        if row["status"]=="no_measured_center" and recover_fitted and e["source"] in ("fitted_side_floor","timed_gap_floor","occluded_gap_floor","measured_rally_floor"):
+        if row["status"]=="no_measured_center" and recover_fitted and e["source"] in ("fitted_side_floor","timed_gap_floor","occluded_gap_floor","measured_rally_floor","short_exit_floor"):
             fit=recover.get((f,e["source"]))
             restored=fitted_bottom(e,fit,track,cache,scale)
             if restored is not None:

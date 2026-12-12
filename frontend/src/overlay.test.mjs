@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { annotationAt, ballTrail, mergeOccludedReviewMarkers, landingCallLabel } from './overlay.mjs';
+import { annotationAt, ballTrail, landingCallLabel } from './overlay.mjs';
 const frames = Array.from({length: 60}, (_, f) => ({frame: f, time: f/60, fps: 60, ball: [f*30, 0]}));
 test('fast ball uses decoded frame time without a 10 Hz hold', () => {
   for (const frame of frames) assert.equal(annotationAt(frames,frame.time).ball[0],frame.frame*30);
@@ -93,24 +93,23 @@ test('court panel and video share held live calls without duplicating a landing'
  assert.equal(mergeLandingDisplays([call],[{...call,t:3,ground_time:3}]).length,2);
 });
 
-test('occluded review remains internal; only valid binary decisions appear', () => {
+test('occluded hypotheses never appear as a third result', () => {
  const marker={type:'bounce',frame:12,t:.4,image_xy:[125,350],scene_id:1,occluded:true,verdict:'REVIEW',ground_contact:'unconfirmed',result_kind:'occluded_contact_estimate'};
- const calls=mergeOccludedReviewMarkers([], [marker]);
- assert.equal(calls.length,1);
+ const calls=[marker];
  assert.equal(visibleLineCall(calls,.39),null);
  assert.equal(visibleLineCall(calls,.5),null);
  assert.equal(visibleLineCall(calls,2),null);
  assert.equal(landingCallLabel(marker),'');
  assert.equal(marker.decision_code,undefined);
  const binary={...marker,result_kind:'single_camera_estimate',verdict:'IN',decision_code:1};
- assert.equal(mergeOccludedReviewMarkers([binary],[marker]).length,1);
+ assert.equal(visibleLineCall([binary,marker],.5),binary);
  assert.equal(landingCallLabel(binary),'1 — IN');
  assert.equal(visibleLineCall([binary],.5),binary);
  assert.equal(visibleLineCall([{...binary,decision_code:2}],.5),null);
  const exit={type:'trajectory_exit',result_kind:'trajectory_exit_estimate',decision_code:2,verdict:'OUT',t:.4};
  assert.equal(visibleLineCall([exit],.5),exit);
  assert.equal(landingCallLabel(exit),'2 — OUT');
- assert.equal(mergeOccludedReviewMarkers([], [{...marker,image_xy:[NaN,3]}]).length,0);
+ assert.equal(visibleLineCall([{...marker,image_xy:[NaN,3]}],.5),null);
 });
 
 
@@ -122,4 +121,16 @@ test('outside floor contact retains source pixels and appears only at contact ti
  assert.deepEqual(visibleLineCall([call],1.7).image_xy,[70,250]);
  assert.equal(visibleLineCall([call],3),null);
  assert.equal(landingCallLabel(call),'2 — OUT');
+});
+
+const {isBinaryLandingCall}=await import('./overlay.mjs');
+test('short outgoing leg OUT uses only the binary OUT label',()=>{
+ const call={type:'bounce',t:1,image_xy:[70,250],verdict:'OUT',decision_code:2,
+   ground_contact:'unconfirmed',result_kind:'trajectory_landing_estimate'};
+ assert.equal(isBinaryLandingCall(call),true);
+ assert.equal(visibleLineCall([call],.9),null);
+ assert.equal(visibleLineCall([call],1.1),call);
+ assert.equal(landingCallLabel(call),'2 — OUT');
+ assert.equal(isBinaryLandingCall({...call,verdict:'IN',decision_code:1}),false);
+ assert.equal(isBinaryLandingCall({...call,image_xy:[NaN,2]}),false);
 });

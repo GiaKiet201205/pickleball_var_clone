@@ -621,11 +621,11 @@ def public_landing_estimates(events,geometry_result):
     rows={(int(row["frame"]),row["source"]):row for row in geometry_result["rows"]}
     result=[]
     for e in events:
-        if e.get("type")!="bounce" or e.get("proposal_status")!="retained":continue
+        if e.get("marker_only") or e.get("type")!="bounce" or e.get("proposal_status")!="retained":continue
         row=rows.get((int(e["frame"]),e["source"]))
         if row is None:continue
         status=row["geometry"]["geometric_status"]
-        if (status=="OUT" and e.get("source")=="measured_rally_floor" and
+        if (status=="OUT" and e.get("source") in ("measured_rally_floor","short_exit_floor") and
                 e.get("court_context_verified") is False):continue
         code=stable_binary_code("retained",status,row["sensitivity"])
         if row["geometry"].get("reason")=="paired_paint_local_review_only":
@@ -639,16 +639,18 @@ def public_landing_estimates(events,geometry_result):
                 if status=="IN" and margin>uncertainty:code=1
                 elif status=="OUT" and margin< -uncertainty:code=2
         if code is None or row.get("diagnostic_binary_code")!=code or row.get("contact") is None:continue
+        if e.get("short_exit_estimate") and (code!=2 or e.get("court_context_verified") is not True):continue
         verdict="IN" if code==1 else "OUT"
         result.append(dict(type="bounce",frame=int(e["frame"]),frame_exact=float(e["frame_exact"]),
             t=float(e["t"]),image_xy=row["contact"],source=e["source"],scene_id=e.get("scene_id"),
             verdict=verdict,decision_code=code,estimated=True,needs_review=True,
             review_only=True,ground_contact=e.get("ground_contact","unconfirmed"),
-            result_kind="single_camera_estimate",court_half=row["geometry"].get("court_half"),
+            result_kind="trajectory_landing_estimate" if e.get("short_exit_estimate") else "single_camera_estimate",
+            evidence_frames=e.get("evidence_frames",[]),
+            court_half=row["geometry"].get("court_half"),
             contact_method=row.get("contact_method"),
             decision_method=row["geometry"].get("reason","measured_geometry_review_only"),paint_edges=row["geometry"].get("paint_edges",[]),
             rule_reason="inside_court" if code==1 else "outside_court",
             line_call_confidence="estimated",
-            **({"occluded":True,"contact_interval_frames":e.get("contact_interval_frames"),
-                "evidence_frames":e.get("evidence_frames",[])} if e.get("occluded") else {})))
+            **({"occluded":True,"contact_interval_frames":e.get("contact_interval_frames")} if e.get("occluded") else {})))
     return sorted(result,key=lambda e:e["frame_exact"])

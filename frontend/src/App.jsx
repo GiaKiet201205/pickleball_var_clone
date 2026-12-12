@@ -192,14 +192,9 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
     }
     if(call.image_xy){
       const x=offsetX+call.image_xy[0]*fit,y=offsetY+call.image_xy[1]*fit;
-      context.save();context.strokeStyle=markColor;context.lineWidth=2*ratio;
-      context.beginPath();context.arc(x,y,9*ratio,0,Math.PI*2);
-      if(call.type==='trajectory_exit')context.setLineDash([4*ratio,3*ratio]);
-      context.stroke();
-      if(call.type!=='trajectory_exit'){
-        context.beginPath();context.moveTo(x-7*ratio,y);context.lineTo(x+7*ratio,y);
-        context.moveTo(x,y-7*ratio);context.lineTo(x,y+7*ratio);context.stroke();
-      }
+      context.save();context.strokeStyle=markColor;context.lineWidth=ratio;
+      context.beginPath();context.moveTo(x-4*ratio,y);context.lineTo(x+4*ratio,y);
+      context.moveTo(x,y-4*ratio);context.lineTo(x,y+4*ratio);context.stroke();
       context.restore();
     }
   }
@@ -623,7 +618,7 @@ function App() {
             </div>
             <div className="metric-grid">
               {job?.state==='completed' && result?.meta?.contact_observations && <div className="metric-card wide-metric"><b>{result.meta.contact_observations.final_measured_frames ?? 0} / {result.meta.n_frames_processed}</b><span>Frame có bóng đo được sau tracking</span></div>}
-              <div className="metric-card wide-metric"><span className="metric-icon teal">↗</span><b>{allLandingCalls.length}</b><span>Kết quả IN/OUT</span></div>
+              <div className="metric-card wide-metric"><span className="metric-icon teal">↗</span><b>{allLandingCalls.filter(isBinaryLandingCall).length}</b><span>Kết quả IN/OUT</span></div>
               <div className="metric-card wide-metric"><span className="metric-icon amber">◷</span><b>{result ? formatTime(result.summary.duration_seconds) : job?.processed_seconds ? formatTime(job.processed_seconds) : "-"}</b><span>{cameraStream ? 'Đã quay' : result ? 'Thời lượng video' : 'Vị trí đang xem'}</span></div>
             </div>
             {(result?.meta?.camera_selection || job?.camera_selection)?.corrected && <p className="unassigned-note">Đã tự điều chỉnh góc quay theo hình sân: {(result?.meta?.camera_selection || job.camera_selection).requested.toUpperCase()} → {effectiveCamera?.toUpperCase()}.</p>}
@@ -643,7 +638,7 @@ function App() {
                 <time>{formatTime(event.ground_time ?? event.t)}</time>
               </button>
             ))}</div> : <p className="near-court-empty">Chưa phát hiện điểm nảy có đủ quỹ đạo và hình sân để đưa ra IN/OUT.</p>}
-            <p className="near-court-status">{binaryUpload ? '1 = IN, 2 = OUT. Đây là ước lượng từ một camera, không phải xác nhận điểm chạm chính thức. Tình huống thiếu bằng chứng không phát hành kết quả.' : 'IN/OUT là đánh giá tự động từ video. Bấm vào pha bóng để kiểm tra ở 0.25×. Bóng còn đang bay không được tính là chạm sân.'}</p>
+            <p className="near-court-status">{binaryUpload ? '1 = IN, 2 = OUT. Đây là ước lượng từ một camera, không phải xác nhận điểm chạm chính thức. Pha chưa đủ bằng chứng không hiển thị kết quả.' : 'IN/OUT là đánh giá tự động từ video. Bấm vào pha bóng để kiểm tra ở 0.25×. Bóng còn đang bay không được tính là chạm sân.'}</p>
             {binaryUpload && job?.state==='completed' && result?.meta?.landing_diagnostics && <p className="near-court-status">Ứng viên nảy: {result.meta.landing_diagnostics.retained} · Tạm hoãn: {result.meta.landing_diagnostics.deferred} · Có điểm chạm ước lượng: {result.meta.landing_diagnostics.measured_contact + (result.meta.landing_diagnostics.fitted_contact ?? 0)} · Có IN/OUT: {result.meta.landing_diagnostics.published} · OUT suy đoán: {result.meta.trajectory_exit_count ?? 0}</p>}
             {binaryUpload && job?.state==='completed' && <p className="near-court-status">Ứng viên chưa đủ hình học: {result?.meta?.without_binary_estimate ?? 0}</p>}
           </article>

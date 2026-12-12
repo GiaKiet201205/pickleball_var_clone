@@ -599,11 +599,9 @@ def _run_analysis(
             trajectory_exits=result.get("trajectory_exits",[])
             result["meta"]["trajectory_exit_count"]=len(trajectory_exits)
             print("[VAR] OUT trajectory (inferred, no ground contact):",[(e["frame"],round(e["t"],3)) for e in trajectory_exits],flush=True)
-            from pickvar.occluded_bounce import public_occluded_markers
-            occluded_markers=public_occluded_markers(result.get("bounce_v81",{}),landing_estimates)
-            result["meta"]["occluded_review_count"]=len(occluded_markers)
+            result["meta"]["trajectory_landing_estimate_count"]=sum(e.get("result_kind")=="trajectory_landing_estimate" for e in landing_estimates)
             result["meta"]["binary_upload"]=True
-            result["meta"]["landing_estimate_counts"]={str(code):sum(e["decision_code"]==code for e in landing_estimates) for code in (1,2)}
+            result["meta"]["landing_estimate_counts"]={str(code):sum(e["decision_code"]==code and e.get("result_kind")=="single_camera_estimate" for e in landing_estimates) for code in (1,2)}
             result["meta"]["without_binary_estimate"]=geometry["withheld_count"]
             retained=result["bounce_v81"]["retained"]
             deferred=result["bounce_v81"]["deferred"]

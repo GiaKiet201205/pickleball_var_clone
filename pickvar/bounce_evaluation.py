@@ -10,18 +10,22 @@ from pathlib import Path
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-FIELDS = ("video", "frame", "type", "x", "y")
+REQUIRED_FIELDS = ("video", "frame", "type", "x", "y")
+FIELDS = REQUIRED_FIELDS + ("call",)
 
 
 def read_labels(path):
     with Path(path).open(newline="", encoding="utf-8") as stream:
         reader = csv.DictReader(stream)
-        if not set(FIELDS).issubset(reader.fieldnames or []):
-            raise ValueError(f"{path}: required columns: {','.join(FIELDS)}")
+        if not set(REQUIRED_FIELDS).issubset(reader.fieldnames or []):
+            raise ValueError(f"{path}: required columns: {','.join(REQUIRED_FIELDS)}")
         rows = list(reader)
     seen = set()
     for row in rows:
-        if not row["video"] or row["type"] not in {"bounce", "hit", "none"}:
+        row["call"] = (row.get("call") or "").strip().upper()
+        if row["call"] not in {"", "IN", "OUT"} or (row["call"] and row["type"] not in {"bounce", "bounce_occluded"}):
+            raise ValueError(f"Invalid line call: {row}")
+        if not row["video"] or row["type"] not in {"bounce", "bounce_occluded", "hit", "none"}:
             raise ValueError(f"Invalid video/type: {row}")
         if row["type"] == "none":
             continue
@@ -51,12 +55,19 @@ def evaluate(labels, predictions, tolerance=2):
         raise ValueError("No reviewed videos")
     if any(row["video"] not in videos for row in predictions):
         raise ValueError("Prediction video is absent from reviewed labels")
+    ignored = sum(row.get("type") == "trajectory_exit" for row in predictions)
+    predictions = [row for row in predictions if row.get("type", "bounce") in {"bounce", "bounce_occluded"}]
+    calls = dict(labeled=0, correct=0, wrong=0, abstained=0, missed=0, confusion={})
+    visibility = {kind: dict(labeled=0, matched=0) for kind in ("bounce", "bounce_occluded")}
     report = dict(tp=0, fp=0, fn=0, tolerance_frames=tolerance, per_video={})
     errors = []
+    prediction_kinds = {}
     for video in sorted(videos):
-        truth = sorted(float(row["frame"]) for row in labels
-                       if row["video"] == video and row["type"] == "bounce")
-        predicted = sorted(float(row["frame"]) for row in predictions if row["video"] == video)
+        truth_rows = sorted((row for row in labels if row["video"] == video and
+                             row["type"] in {"bounce", "bounce_occluded"}), key=lambda row: float(row["frame"]))
+        predicted_rows = sorted((row for row in predictions if row["video"] == video), key=lambda row: float(row["frame"]))
+        truth = [float(row["frame"]) for row in truth_rows]
+        predicted = [float(row["frame"]) for row in predicted_rows]
         if not all(math.isfinite(f) and f >= 0 for f in truth+predicted):
             raise ValueError("Frames must be finite and nonnegative")
         matches = []
@@ -75,6 +86,29 @@ def evaluate(labels, predictions, tolerance=2):
                                     error_frames=predicted[c]-truth[r]) for r, c in matches],
                       missed_frames=[f for i, f in enumerate(truth) if i not in matched_truth],
                       false_positive_frames=[f for i, f in enumerate(predicted) if i not in matched_pred])
+        for c, row in enumerate(predicted_rows):
+            kind = row.get("result_kind", "legacy_contact")
+            bucket = prediction_kinds.setdefault(kind, dict(predicted=0, matched=0, false_positive=0))
+            bucket["predicted"] += 1
+            bucket["matched" if c in matched_pred else "false_positive"] += 1
+        matched = dict(matches)
+        for r, row in enumerate(truth_rows):
+            visibility[row["type"]]["labeled"] += 1
+            visibility[row["type"]]["matched"] += int(r in matched)
+            expected = (row.get("call") or "").upper()
+            if not expected: continue
+            calls["labeled"] += 1
+            if r not in matched:
+                calls["missed"] += 1
+                continue
+            prediction = predicted_rows[matched[r]]
+            actual = (prediction.get("call") or prediction.get("verdict") or "").upper()
+            if actual not in {"IN", "OUT"}:
+                calls["abstained"] += 1
+                continue
+            calls["correct" if actual == expected else "wrong"] += 1
+            key = expected + "->" + actual
+            calls["confusion"][key] = calls["confusion"].get(key, 0) + 1
         report["per_video"][video] = detail
         for key in ("tp", "fp", "fn"):
             report[key] += detail[key]
@@ -83,7 +117,36 @@ def evaluate(labels, predictions, tolerance=2):
     report.update(precision=tp/(tp+fp) if tp+fp else 0., recall=tp/(tp+fn) if tp+fn else 0.,
                   f1=2*tp/(2*tp+fp+fn) if 2*tp+fp+fn else 0.,
                   mean_absolute_error_frames=float(np.mean(errors)) if errors else None)
+    calls["accuracy_when_called"] = calls["correct"]/(calls["correct"]+calls["wrong"]) if calls["correct"]+calls["wrong"] else None
+    calls["end_to_end_recall"] = calls["correct"]/calls["labeled"] if calls["labeled"] else None
+    for row in visibility.values():
+        row["recall"] = row["matched"]/row["labeled"] if row["labeled"] else None
+    report.update(line_calls=calls, by_visibility=visibility, ignored_trajectory_exits=ignored, by_prediction_kind=prediction_kinds)
     return report
+
+
+def result_predictions(result, *, include_review=False):
+    """Prefer published geometry calls over internal proposals; never count LAST SEEN.
+
+    Review markers are an opt-in hypothesis evaluation and remain identifiable.
+    Manual labels are never consulted when extracting predictions.
+    """
+    video = result.get("video") or result["meta"]["video"]
+    events = result.get("landing_estimates", result.get("contacts", result.get("events", [])))
+    if include_review:
+        from .occluded_bounce import public_occluded_markers
+        markers = result.get("occluded_markers")
+        if markers is None:
+            markers = public_occluded_markers(result.get("bounce_v81", {}), events)
+        events = list(events) + markers
+    predictions = []
+    for e in events:
+        if e.get("type", "bounce") not in {"bounce", "bounce_occluded"}: continue
+        if not include_review and (e.get("verdict") == "REVIEW" or e.get("marker_only")): continue
+        predictions.append(dict(video=video, frame=e.get("frame_exact", e.get("frame")),
+            type=e.get("type", "bounce"), verdict=e.get("verdict", ""), call=e.get("call", ""),
+            result_kind=e.get("result_kind", "legacy_contact")))
+    return video, predictions
 
 
 def label_video(video, output):
@@ -99,7 +162,7 @@ def label_video(video, output):
     reader = SequentialLabelFrames(video)
     frame, click = 0, [None, None]
     dirty, loaded_frame, source = True, None, None
-    window = "Bounce labels: a/d step, j/l 10 frames, b bounce, h hit, x delete, q save"
+    window = "Bounce labels: a/d step, j/l 10 frames, b bounce, o occluded, h hit, i IN/u OUT/c clear, x delete, q save"
     def on_mouse(event, x, y, flags, param):
         nonlocal dirty
         if event == cv2.EVENT_LBUTTONDOWN:
@@ -117,7 +180,7 @@ def label_video(video, output):
             if dirty:
                 image = source.copy()
                 label = existing.get(frame)
-                status = label["type"] if label else "unlabeled"
+                status = (label["type"] + " " + label.get("call", "")) if label else "unlabeled"
                 text = f"frame {frame} | {status} | labels: {len(existing)} | q: save CSV"
                 if label and label.get("x") not in (None, "") and label.get("y") not in (None, ""):
                     point = (round(float(label["x"])), round(float(label["y"])))
@@ -129,7 +192,7 @@ def label_video(video, output):
                 if click[0] is not None:
                     point = tuple(click)
                     cv2.drawMarker(image, point, (0, 255, 255), cv2.MARKER_CROSS, 24, 1)
-                    cv2.putText(image, "SELECTED - b: bounce / h: hit",
+                    cv2.putText(image, "SELECTED - b: bounce / o: occluded / h: hit",
                                 (12, 54), cv2.FONT_HERSHEY_SIMPLEX, .6, (0, 255, 255), 2)
                 cv2.putText(image, text, (12, 28), cv2.FONT_HERSHEY_SIMPLEX, .6, (0, 255, 255), 2)
                 cv2.imshow(window, image)
@@ -138,12 +201,17 @@ def label_video(video, output):
             key = cv2.waitKey(20) & 0xff
             if key == ord("q"):
                 break
-            if key in (ord("b"), ord("h")):
-                existing[frame] = dict(video=video, frame=frame, type="bounce" if key == ord("b") else "hit",
+            if key in (ord("b"), ord("o"), ord("h")):
+                existing[frame] = dict(video=video, frame=frame, type={ord("b"): "bounce", ord("o"): "bounce_occluded", ord("h"): "hit"}[key], call="",
                                        x=click[0] if click[0] is not None else "",
                                        y=click[1] if click[1] is not None else "")
                 click[:] = [None, None]
                 dirty = True
+            elif key in (ord("i"), ord("u"), ord("c")):
+                label = existing.get(frame)
+                if label and label["type"] in {"bounce", "bounce_occluded"}:
+                    label["call"] = {ord("i"): "IN", ord("u"): "OUT", ord("c"): ""}[key]
+                    dirty = True
             elif key == ord("x"):
                 existing.pop(frame, None)
                 click[:] = [None, None]
@@ -180,7 +248,8 @@ def main():
     recover.add_argument("--report", required=True)
     score = commands.add_parser("evaluate")
     score.add_argument("--labels", required=True)
-    score.add_argument("--results", nargs="+", required=True, help="video_bounce result.json files")
+    score.add_argument("--results", nargs="+", required=True, help="Offline or pipeline result.json files")
+    score.add_argument("--include-review", action="store_true", help="Score occluded hypotheses too; not confirmed bounces")
     score.add_argument("--tolerance", type=float, default=2)
     score.add_argument("--output", required=True)
     args = parser.parse_args()
@@ -196,11 +265,11 @@ def main():
     predictions, seen = [], set()
     for path in args.results:
         result = json.loads(Path(path).read_text(encoding="utf-8"))
-        video = result["video"]
+        video, extracted = result_predictions(result, include_review=args.include_review)
         if video in seen:
             raise ValueError(f"Duplicate result video: {video}")
         seen.add(video)
-        predictions.extend(dict(video=video, frame=e.get("frame_exact", e["frame"])) for e in result["contacts"])
+        predictions.extend(extracted)
     if seen != {row["video"] for row in labels}:
         raise ValueError("Supply exactly one result for every reviewed video, including zero-contact results")
     report = evaluate(labels, predictions, args.tolerance)

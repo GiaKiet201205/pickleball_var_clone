@@ -554,7 +554,8 @@ def _review_event(e,spans,fps,status,reason=None):
     if e.get("ground_contact"):out["original_ground_contact"]=e["ground_contact"]
     for key in ("original_frame","evidence_frames","original_evidence","measured_fit",
                 "occluded","occluded_partial","contact_interval_frames","missing_interval","support_tier","occlusion_review",
-                "court_context_verified"):
+                "court_context_verified","marker_only","impact_speed_ratio","fit_residual_px",
+                "shared_acceleration_reference","short_exit_estimate"):
         if key in e:out[key]=e[key]
     return out
 
@@ -589,8 +590,9 @@ def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,po
             timed_candidates=timed_gap_turns(track,spans,fps,scale,weak_floor=weak_support_floor,anchor_conf=weak_anchor_conf)
     occluded_candidates=[]
     if gap_experimental and occluded_gap_experimental:
-        from .occluded_bounce import occluded_gap_turns, partial_occluded_turns
+        from .occluded_bounce import occluded_gap_turns, partial_occluded_turns, curved_occluded_turns
         occluded_candidates=occluded_gap_turns(track,spans,fps,scale,weak_floor=weak_support_floor,anchor_conf=weak_anchor_conf)
+        occluded_candidates+=curved_occluded_turns(track,spans,fps,scale,weak_floor=weak_support_floor,anchor_conf=weak_anchor_conf)
         occluded_candidates+=partial_occluded_turns(track,spans,fps,scale,weak_floor=weak_support_floor,anchor_conf=weak_anchor_conf)
     wanted={int(e["frame"]) for e in merged+recovered+refined+gap_candidates+timed_candidates+occluded_candidates}
     pose_cache={}

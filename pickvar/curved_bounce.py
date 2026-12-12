@@ -9,9 +9,12 @@ import numpy as np
 from scipy.optimize import minimize_scalar
 
 
-def curved_bounce_candidates(points, fps, *, image_width=1280, max_missing=4, diagnostics=None, allow_image_support=False):
+def curved_bounce_candidates(points, fps, *, image_width=1280, max_missing=4, diagnostics=None, allow_image_support=False,
+                             max_gap_s=.20, max_span_s=.50, allow_leg_restart=False):
     if not math.isfinite(fps) or fps <= 0 or not math.isfinite(image_width) or image_width <= 0:
         raise ValueError("Invalid FPS or image width")
+    if not all(math.isfinite(v) and v > 0 for v in (max_gap_s, max_span_s)):
+        raise ValueError("Invalid gap or span limit")
     counts=diagnostics if diagnostics is not None else {}
     def count(reason):counts[reason]=counts.get(reason,0)+1
     pts=[p for p in points if p.get('state')=='det' or (allow_image_support and p.get('state')=='image_det')]
@@ -21,14 +24,17 @@ def curved_bounce_candidates(points, fps, *, image_width=1280, max_missing=4, di
         for left,right in ((3,4),(4,3),(4,4),(5,4),(4,5)):
             if split<left or len(pts)-split<right:continue
             group=pts[split-left:split+right]
-            if len({(p['scene'],p['seg'],p.get('geometry_epoch',0)) for p in group})!=1:continue
+            if len({(p['scene'],p.get('geometry_epoch',0)) for p in group})!=1:continue
+            if allow_leg_restart:
+                if any(len({p['seg'] for p in leg})!=1 for leg in (group[:left],group[left:])):continue
+            elif len({p['seg'] for p in group})!=1:continue
             if any(p.get('state')=='image_det' for p in group) and sum(p.get('state')=='det' for p in group)<2:continue
             frames=np.array([p['f'] for p in group],float)
             times=np.array([p.get('t',p['f']/fps) for p in group],float)
             xy=np.array([[p['x'],p['y']] for p in group],float)/scale
             if not np.isfinite(times).all() or not np.isfinite(xy).all():continue
             if min(np.diff(frames))<=0 or max(np.diff(frames))>max_missing+1:continue
-            if min(np.diff(times))<=0 or max(np.diff(times))>.20 or times[-1]-times[0]>.50:continue
+            if min(np.diff(times))<=0 or max(np.diff(times))>max_gap_s or times[-1]-times[0]>max_span_s:continue
             count('curved_windows')
             t=(times-times[left-1])*60
             vin0=np.polyfit(t[:left],xy[:left],1)[0]
@@ -74,6 +80,7 @@ def curved_bounce_candidates(points, fps, *, image_width=1280, max_missing=4, di
                             ground_contact='candidate',ground_evidence='measured_curved_flight_impulse',
                             fit_residual_px=float(max(residual)*scale),strength=smooth_error/(error+.25),
                             evidence_frames=frames.astype(int).tolist(),rejected_frames=[],missing_frames=int(sum(np.diff(frames)-1)),
-                            window_policy='curved',leg_sizes=[left,right],shared_acceleration_reference=float(2*cy[2])))
+                            window_policy='curved',leg_sizes=[left,right],shared_acceleration_reference=float(2*cy[2]),
+                            impact_speed_ratio=float(np.linalg.norm(vout)/speed)))
             count('curved_accepted')
     return out

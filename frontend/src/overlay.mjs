@@ -80,13 +80,18 @@ export function stampEventArrivals(events,history,mediaTime,epoch) {
 export function isBinaryLandingCall(e) {
   if(!e || !['IN','OUT'].includes(e.verdict))return false;
   if(e.result_kind==='occluded_contact_estimate')return false;
+  if(e.result_kind==='trajectory_landing_estimate')return e.type==='bounce' && e.verdict==='OUT' && e.decision_code===2 && e.ground_contact==='unconfirmed' && Number.isFinite(e.t) && Array.isArray(e.image_xy) && e.image_xy.length===2 && e.image_xy.every(Number.isFinite);
   if(e.result_kind==='trajectory_exit_estimate')return e.type==='trajectory_exit' && e.decision_code===2 && e.verdict==='OUT';
   if(e.result_kind==='single_camera_estimate')return e.type==='bounce' && e.decision_code===(e.verdict==='IN'?1:2);
   return e.decision_code==null || e.decision_code===(e.verdict==='IN'?1:2);
 }
 
 export function visibleLineCall(events,time,{live=false,epoch}={}) {
-  const eligible=events.filter(isBinaryLandingCall).filter(e=>(e.type==='trajectory_exit' && e.result_kind==='trajectory_exit_estimate' && e.decision_code===2 && e.verdict==='OUT' && time>=e.t) || (e.type==='bounce' && (['confirmed','estimated'].includes(e.ground_contact) || (e.result_kind==='single_camera_estimate' && ((e.decision_code===1 && e.verdict==='IN') || (e.decision_code===2 && e.verdict==='OUT')))) && e.verdict && time>=(e.ground_time??e.t)));
+  const eligible=events.filter(isBinaryLandingCall).filter(e=>
+    time>=(e.ground_time??e.t) &&
+    (e.result_kind==='trajectory_landing_estimate' ||
+     e.type==='trajectory_exit' ||
+     e.type==='bounce' && (['confirmed','estimated'].includes(e.ground_contact) || e.result_kind==='single_camera_estimate')));
   return eligible.filter(e=>{
     const actual=e.ground_time??e.t;
     const receipt=live && e.display_epoch===epoch ? e.display_received_time : null;
@@ -106,20 +111,6 @@ export function mergeLandingDisplays(events,recent) {
   return result.sort((a,b)=>(a.ground_time??a.t)-(b.ground_time??b.t));
 }
 
-
-export function mergeOccludedReviewMarkers(calls, markers = []) {
-  const result = calls.slice();
-  for (const marker of markers) {
-    if (marker.result_kind !== 'occluded_contact_estimate' || marker.verdict !== 'REVIEW' ||
-        !Number.isFinite(marker.t) || !Array.isArray(marker.image_xy) ||
-        marker.image_xy.length !== 2 || !marker.image_xy.every(Number.isFinite)) continue;
-    if (result.some(call => call.scene_id === marker.scene_id &&
-        Math.abs((call.ground_time ?? call.t) - marker.t) < .12 && call.image_xy &&
-        Math.hypot(call.image_xy[0]-marker.image_xy[0],call.image_xy[1]-marker.image_xy[1]) < 30)) continue;
-    result.push(marker);
-  }
-  return result.sort((a,b)=>(a.ground_time ?? a.t)-(b.ground_time ?? b.t));
-}
 
 export function landingCallLabel(call) {
   if (!isBinaryLandingCall(call)) return '';
