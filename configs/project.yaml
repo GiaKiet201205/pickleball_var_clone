@@ -50,6 +50,12 @@ train:
 
 # ---------- 5. Phân tích video (VAR) ----------
 analyze:
+  ball_tracking_backend: legacy # v2: offline multi-ball association + piecewise quadratic events; compare before promotion
+  ball_track_v2:
+    penalty: 45.0
+    rel_jump: 0.3
+    link_gap: 4
+    sg_window: 7
   reuse_identical_frames: true # Tái dùng model khi ảnh giống hệt từng pixel; vẫn giữ đủ timestamp/khung
   side_court_scope: near     # Side ưu tiên nửa sân gần
   side_primary_view_only: true # Chỉ góc toàn cảnh chính từ cuối sân; bỏ cận cảnh/camera ngang lưới

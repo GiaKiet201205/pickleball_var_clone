@@ -14,7 +14,7 @@ def draw_ball_trail(img, points):
     """Thin fading measured history, leaving the latest real ball unobscured."""
     valid=[]
     for point in reversed(points):
-        if point.get('state')!='det':break
+        if point.get('state')!='det' and not (point.get('display_only') and point.get('state')=='interp'):break
         if valid and (valid[-1]['f']-point['f']!=1 or valid[-1]['seg']!=point['seg']):break
         valid.append(point)
     valid.reverse()
@@ -25,7 +25,8 @@ def draw_ball_trail(img, points):
         right,bottom=min(img.shape[1],max(x1,x2)+3),min(img.shape[0],max(y1,y2)+3)
         if right<=left or bottom<=top:continue
         roi=img[top:bottom,left:right];layer=roi.copy()
-        cv2.line(layer,(x1-left,y1-top),(x2-left,y2-top),(194,227,66),1,cv2.LINE_AA)
+        color=(220,80,230) if b.get('display_only') else (194,227,66)
+        cv2.line(layer,(x1-left,y1-top),(x2-left,y2-top),color,1,cv2.LINE_AA)
         alpha=.08+.6*i/len(valid)
         cv2.addWeighted(layer,alpha,roi,1-alpha,0,dst=roi)
 
@@ -34,7 +35,8 @@ class Overlay:
     def __init__(self, result: dict, H: CourtHomography | None = None, trail=None, event_hold=45):
         if trail is None:trail=max(2,round(result.get('meta',{}).get('fps',30)*.28))
         self.res, self.H, self.trail, self.hold = result, H, trail, event_hold
-        self.ball = {b["f"]: b for b in result["ball"]}
+        replay = result.get('display_ball',result['ball']) if result.get('meta',{}).get('ball_tracking_backend')=='v2' else result['ball']
+        self.ball = {b["f"]: b for b in replay}
         self.players = {int(k): v for k, v in result["players"].items()}
         self.pkeys = sorted(self.players)
         self.events = result["events"]
@@ -72,7 +74,8 @@ class Overlay:
                     col = (0, 200, 0) if v == "IN" else (0, 0, 255) if v == "OUT" else (200, 200, 200)
                     txt = f"BOUNCE {v}" + (" (close)" if ev.get("close_call") else "")
                 elif ev["type"] == "hit":
-                    txt, col = f"HIT P{ev['player_id']}", (255, 200, 0)
+                    owner = ev.get('player_id')
+                    txt, col = (f"HIT P{owner}" if owner is not None else "HIT"), (255, 200, 0)
                 else:
                     txt, col = f"KITCHEN? P{ev['player_id']}", (0, 140, 255)
                 cv2.putText(img, txt, (20, y), cv2.FONT_HERSHEY_SIMPLEX, 0.9, col, 2, cv2.LINE_AA)

@@ -93,6 +93,11 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     observations = Counter()
     video = Path(video)
     acfg = cfg["analyze"]
+    ball_backend = acfg.get("ball_tracking_backend", "legacy")
+    if ball_backend not in {"legacy", "v2"}:
+        raise ValueError("ball_tracking_backend must be legacy or v2")
+    use_v2 = ball_backend == "v2"
+    v2_detections, v2_courts, v2_times = {}, {}, {}
     device = device if device is not None else acfg.get('device') or None
     import torch
     if device == 'cpu' or not torch.cuda.is_available():
@@ -341,6 +346,14 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                     observations["local_recovery_frames"]+=int(bool(extra));dets.extend(extra)
                 cached_dets=list(dets)
             timing['ball'] += time.perf_counter()-tick
+            if use_v2:
+                v2_detections[f] = [tuple(map(float, d)) for d in dets]
+                v2_times[f] = info['frame_time']
+                # A near-half polygon would incorrectly suppress far-side play.
+                if H is not None:
+                    v2_courts[f] = H.court_to_image([[0, 0], [COURT_W, 0], [COURT_W, COURT_L], [0, COURT_L]])
+                elif near is not None and near.current and near.current.get('coverage') == 'full':
+                    v2_courts[f] = near.current['corners']
             if v81_enabled:
                 v81_raw[f] = [tuple(map(float,d)) for d in dets]
                 backfill_times[f]=info["frame_time"]
@@ -393,7 +406,22 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         cap.release()
     check()
 
-    ball = finalize_track(raw, acfg["tracker"]["max_interp"], acfg["tracker"]["min_seg_len"])
+    v2_events, v2_display = [], []
+    if use_v2:
+        from .ball_track_v2 import Config as BallConfig, run_pipeline
+        tick = time.perf_counter()
+        v2_cfg = BallConfig(fps=fps, width=info['width'], **acfg.get('ball_track_v2', {}))
+        ball, v2_events, v2_display = run_pipeline(v2_detections, v2_cfg, analysis_spans,
+            players, v2_courts, v2_times)
+        if hasattr(detector, 'radius_at'):
+            for point in ball:
+                point['radius_px'] = detector.radius_at([point['x'], point['y']])
+        # Live visual samples belong to the live track. Re-read evidence for
+        # the final selected ball instead of reusing another ball's shadow.
+        ground_observations, motion_observations = {}, {}
+        timing['ball_track_v2'] += time.perf_counter()-tick
+    else:
+        ball = finalize_track(raw, acfg["tracker"]["max_interp"], acfg["tracker"]["min_seg_len"])
     backfill_result=None
     if backfill_enabled:
         from .track_backfill import propose_backfill,apply_backfill
@@ -407,7 +435,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     observations["final_measured_frames"]=sum(p["state"]=="det" for p in ball)
     observations["final_interpolated_frames"]=sum(p["state"]=="interp" for p in ball)
     observations["decoded_frames"]=f-start_frame
-    events = restrict_events_to_scenes(compute_events(ball, players, H, fps, view, cfg),analysis_spans)
+    events = restrict_events_to_scenes(v2_events if use_v2 else compute_events(ball, players, H, fps, view, cfg),analysis_spans)
     if acfg.get('verify_ground_contacts',True):
         events=verify_ground_contacts(video,events,ball,players,fps,view,ground_observations)
         events+=restrict_events_to_scenes(shadow_landings(ball,ground_observations,fps),analysis_spans)
@@ -462,8 +490,8 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         from .line_call_extensions import trajectory_exits
         exit_estimates=trajectory_exits(ball,analysis_spans,paint_history,v81_result["retained"],fps,info["width"],info["height"])
         observations["trajectory_exit_estimates"]=len(exit_estimates)
-    display_ball=ball
-    if v81_enabled:
+    display_ball=v2_display if use_v2 else ball
+    if v81_enabled and not use_v2:
         from .display_track import recover_display_track
         display_ball=recover_display_track(ball,v81_raw,analysis_spans,backfill_times,fps,info['width'],f)
         observations['display_recovered_frames']=len(display_ball)-len(ball)
@@ -476,6 +504,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                  'calibration_source': str(calib_path) if H is not None else None,
                  'calibration_fit_rms_cm': H.meta.get('rms_cm') if H is not None else None,
                  "ball_model": detector.note,
+                 'ball_tracking_backend':ball_backend,
                  'processing_seconds': round(elapsed, 3), 'processing_fps': round((f-start_frame)/max(elapsed, 1e-6), 2),
                  'timing_seconds': {key: round(value, 3) for key, value in timing.items()},
                  'contact_observations': dict(observations),

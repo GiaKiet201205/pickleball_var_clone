@@ -101,6 +101,7 @@ def main():
     p.add_argument("--max-interp",type=int,help="Maximum missing frames filled by final track interpolation (0 disables it)")
     p.add_argument("--max-missed",type=int,help="Experimental tracker loss timeout in frames")
     p.add_argument("--min-seg-len",type=int,help="Experimental minimum final contiguous track length")
+    p.add_argument("--ball-tracking-backend",choices=("legacy","v2"),default="legacy",help="Batch ball tracking/event core")
     p.add_argument("--bounce-v81",action="store_true",help="Experimental batch bounce proposals; all review-only")
     p.add_argument("--near-paint",action="store_true",help="Export experimental near paint geometry; requires --bounce-v81")
     p.add_argument("--contact-proxy",action="store_true",help="Export review-only bounding box bottom estimates; requires --near-paint")
@@ -139,6 +140,7 @@ def main():
     if not a.video:
         p.error("--video is required unless --report is supplied")
     cfg=load_config();ac=cfg["analyze"];model=resolve(a.model)
+    ac["ball_tracking_backend"]=a.ball_tracking_backend
     if a.acquire_confirm is not None:
         ac["tracker"]["acquire_confirm"]=a.acquire_confirm
     if a.tracker_min_conf is not None:
