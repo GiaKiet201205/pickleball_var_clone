@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { analysisClientId,nextAnalysisSequence } from "./analysisSession.mjs";
 import { PixelBallTrail } from "./pixelBallTrail.mjs";
-import { annotationAt, ballTrail, peopleAnnotationAt, stampEventArrivals, visibleLineCall, liveLandingDisplays, mergeLandingDisplays, isBinaryLandingCall, landingCallLabel } from "./overlay.mjs";
+import { annotationAt, ballTrail, peopleAnnotationAt, stampEventArrivals, visibleLineCall, liveLandingDisplays, mergeLandingDisplays, isBinaryLandingCall, landingCallLabel, ballRingRadius, defaultInCalls } from "./overlay.mjs";
 import { API_BASE, getHealth, startAnalysis, getAnalysis, cancelAnalysis } from "./api.js";
 import { FrameStreamClient,frameSocketUrl,upsertAnnotation,mergeStreamEvents } from "./frameStream.mjs";
 import ReplayPanel from "./ReplayPanel.jsx";
@@ -18,7 +18,7 @@ function formatTime(seconds) {
 }
 
 function landingReason(reason) {
-  return ({two_partners_hit:'Hai đồng đội cùng đánh bóng trong một lần trả',separate_double_hit:'Chạm bóng hai lần bằng hai động tác tách rời',possible_double_hit:'Cần kiểm tra hai lần chạm có cùng một động tác liên tục không',inside_court:'Trong sân hoặc chạm vạch',outside_court:'Ngoài đường biên',trajectory_exit:'Quỹ đạo rời sân · Không thấy điểm chạm',
+  return ({default_in:'Trong sân',two_partners_hit:'Hai đồng đội cùng đánh bóng trong một lần trả',separate_double_hit:'Chạm bóng hai lần bằng hai động tác tách rời',possible_double_hit:'Cần kiểm tra hai lần chạm có cùng một động tác liên tục không',inside_court:'Trong sân hoặc chạm vạch',outside_court:'Ngoài đường biên',trajectory_exit:'Quỹ đạo rời sân · Không thấy điểm chạm',
     serve_kitchen:'Lỗi giao bóng: vào vùng hoặc chạm vạch kitchen',
     wrong_service_court:'Lỗi giao bóng: sai ô chéo đối diện',
     ball_landed_on_hitter_side:'Bóng chưa sang sân đối phương',
@@ -160,12 +160,13 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
     context.stroke();
   }
   // A current measurement is distinct from an interpolated/predicted location.
-  if(annotation?.ball && ['det','interp','pred'].includes(annotation.ball_state)){
-    const [bx,by]=annotation.ball;
-    const x=offsetX+bx*fit,y=offsetY+by*fit,measured=annotation.ball_state==='det';
-    context.save();context.beginPath();context.arc(x,y,7*ratio,0,Math.PI*2);
-    context.strokeStyle=measured?'#00ffcf':'#ffbd52';context.lineWidth=2*ratio;
-    if(!measured)context.setLineDash([3*ratio,3*ratio]);
+  const pixelBall=pixelPath?.at(-1);
+  const ring=pixelBall && mediaTime-pixelBall.time<=.04 ? pixelBall : annotation;
+  if(ring?.ball && (ring.ball_state==='det' || ring.ball_state==='interp' && ring.ball_bracketed)){
+    const [bx,by]=ring.ball;
+    const x=offsetX+bx*fit,y=offsetY+by*fit;
+    context.save();context.beginPath();context.arc(x,y,ballRingRadius(ring.ball_radius_px,fit,ratio),0,Math.PI*2);
+    context.strokeStyle='#00ffcf';context.lineWidth=ratio;
     context.stroke();context.restore();
   }
   const visibleCall=lineCalls == null ? ((annotation?.line_call?.ground_confirmed || annotation?.line_call?.ground_estimated) ? annotation.line_call : null) :
@@ -485,7 +486,7 @@ function App() {
 
   const nearCourtStatus = result?.meta?.near_court_status ?? job?.near_court_status;
   const binaryUpload=!!(result?.meta?.binary_upload || job?.binary_upload);
-  const baseLandingCalls=binaryUpload ? (result?.landing_estimates || []).filter(e=>[1,2].includes(e.decision_code) && (e.verdict==='IN' || e.verdict==='OUT')) : (result?.events?.filter(event=>(event.type==='bounce' && ['confirmed','estimated'].includes(event.ground_contact)) && event.verdict) ?? liveEvents.filter(e=>e.type==='bounce' && e.verdict) ?? []);
+  const baseLandingCalls=binaryUpload ? defaultInCalls(result?.landing_estimates || [],result?.contact_markers || []).filter(e=>[1,2].includes(e.decision_code) && (e.verdict==='IN' || e.verdict==='OUT')) : (result?.events?.filter(event=>(event.type==='bounce' && ['confirmed','estimated'].includes(event.ground_contact)) && event.verdict) ?? liveEvents.filter(e=>e.type==='bounce' && e.verdict) ?? []);
   const allLandingCalls=[...baseLandingCalls,...(binaryUpload ? result?.trajectory_exits || [] : [])].filter(isBinaryLandingCall).sort((a,b)=>a.t-b.t);
   const videoLandingCalls=(job?.transport==='frames' ? mergeLandingDisplays(allLandingCalls,liveLandingDisplays(liveEvents,eventArrivals.current,mediaTime,streamClient.current?.epoch)) : allLandingCalls).filter(isBinaryLandingCall);
   const nearCalls=[...videoLandingCalls].filter(e=>job?.transport!=='frames' && result || (e.ground_time ?? e.t)<=mediaTime+.005).reverse();
@@ -555,7 +556,7 @@ function App() {
                   analysisPending={!!file && !cameraStream && job?.state!=='completed' && job?.state!=='failed'}
                   annotations={cameraStream ? liveAnnotations : job?.state==='completed' ? result?.annotations || [] : []}
                   lineCalls={cameraStream || job?.state==='completed' ? videoLandingCalls : []}
-                  touchEvents={result?.events || liveEvents}
+                  touchEvents={result?.contact_markers || []}
                   mediaStream={cameraStream}
                   onVideoFrame={cameraStream ? (video,metadata)=>streamClient.current?.submit(video,metadata) : undefined}
                   onVideoPlay={cameraStream ? ()=>{streamClient.current?.connect();setJob(previous=>({...previous,state:'watching'}));} : undefined}
@@ -634,11 +635,11 @@ function App() {
             {nearCalls.length ? <div className="near-call-list">{nearCalls.map((event,index) => (
               <button type="button" className="near-call-event" key={`${event.frame}-${index}`} onClick={()=>openLandingReview(event.ground_time ?? event.t)}>
                 <strong className={`call-verdict call-${event.verdict.toLowerCase()}`}>{landingCallLabel(event)}</strong>
-                <span>{event.occluded ? 'Quỹ đạo trước/sau khoảng bị che · Cần xem lại' : landingReason(event.rule_reason)}{binaryUpload ? (event.contact_method==='bracketed_bbox_fitted_bottom' ? ' · Fit quỹ đạo' : ' · Ước lượng') : event.needs_review ? ' · Cần xem lại' : ''}<small> · VAR 0.25×</small></span>
+                <span>{landingReason(event.rule_reason)}{binaryUpload ? (event.contact_method==='bracketed_bbox_fitted_bottom' ? ' · Fit quỹ đạo' : ' · Ước lượng') : event.needs_review ? ' · Cần xem lại' : ''}<small> · VAR 0.25×</small></span>
                 <time>{formatTime(event.ground_time ?? event.t)}</time>
               </button>
             ))}</div> : <p className="near-court-empty">Chưa phát hiện điểm nảy có đủ quỹ đạo và hình sân để đưa ra IN/OUT.</p>}
-            <p className="near-court-status">{binaryUpload ? '1 = IN, 2 = OUT. Đây là ước lượng từ một camera, không phải xác nhận điểm chạm chính thức. Pha chưa đủ bằng chứng không hiển thị kết quả.' : 'IN/OUT là đánh giá tự động từ video. Bấm vào pha bóng để kiểm tra ở 0.25×. Bóng còn đang bay không được tính là chạm sân.'}</p>
+            <p className="near-court-status">{binaryUpload ? '1 = IN, 2 = OUT. Điểm chạm chưa đủ kết luận đường biên được tính IN theo thiết lập.' : 'IN/OUT là đánh giá tự động từ video. Bấm vào pha bóng để kiểm tra ở 0.25×. Bóng còn đang bay không được tính là chạm sân.'}</p>
             {binaryUpload && job?.state==='completed' && result?.meta?.landing_diagnostics && <p className="near-court-status">Ứng viên nảy: {result.meta.landing_diagnostics.retained} · Tạm hoãn: {result.meta.landing_diagnostics.deferred} · Có điểm chạm ước lượng: {result.meta.landing_diagnostics.measured_contact + (result.meta.landing_diagnostics.fitted_contact ?? 0)} · Có IN/OUT: {result.meta.landing_diagnostics.published} · OUT suy đoán: {result.meta.trajectory_exit_count ?? 0}</p>}
             {binaryUpload && job?.state==='completed' && <p className="near-court-status">Ứng viên chưa đủ hình học: {result?.meta?.without_binary_estimate ?? 0}</p>}
           </article>

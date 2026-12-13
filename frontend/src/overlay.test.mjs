@@ -134,3 +134,43 @@ test('short outgoing leg OUT uses only the binary OUT label',()=>{
  assert.equal(isBinaryLandingCall({...call,verdict:'IN',decision_code:1}),false);
  assert.equal(isBinaryLandingCall({...call,image_xy:[NaN,2]}),false);
 });
+
+test('review contact markers survive missing IN/OUT and respect time, seek and scene', async () => {
+  const {visibleContactMarkers}=await import('./overlay.mjs');
+  const marker={type:'bounce',result_kind:'contact_review_marker',t:1,image_xy:[100,200],scene_id:2};
+  assert.deepEqual(visibleContactMarkers([marker],1.1,2),[marker]);
+  assert.deepEqual(visibleContactMarkers([marker],.9,2),[]);
+  assert.deepEqual(visibleContactMarkers([marker],2.3,2),[]);
+  assert.deepEqual(visibleContactMarkers([marker],1.1,3),[]);
+  assert.deepEqual(visibleContactMarkers([{...marker,result_kind:'trajectory_exit_estimate'}],1.1,2),[]);
+});
+
+test('localized review contacts default to IN without replacing an OUT',async()=>{
+ const {defaultInCalls}=await import('./overlay.mjs');
+ const marker={type:'bounce',frame:8,t:.3,source:'measured',result_kind:'contact_review_marker',ground_contact:'unconfirmed',image_xy:[20,40]};
+ const [call]=defaultInCalls([],[marker]);
+ assert.equal(call.verdict,'IN');assert.equal(call.decision_code,1);
+ assert.equal(call.ground_contact,'unconfirmed');
+ const out={...marker,verdict:'OUT',decision_code:2};
+ assert.deepEqual(defaultInCalls([out],[marker]),[out]);
+ assert.equal(marker.verdict,undefined);
+});
+
+test('small ball ring follows source dimensions and stays small on high DPI',async()=>{
+ const {ballRingRadius}=await import('./overlay.mjs');
+ assert.equal(ballRingRadius(4,.5,1),2.5);
+ assert.equal(ballRingRadius(50,1,1),5);
+ assert.equal(ballRingRadius(null,1,2),5);
+ assert.equal(ballRingRadius(.1,.1,1),1.5);
+});
+
+test('only bracketed interpolation joins a short measured trail',()=>{
+ const points=Array.from({length:5},(_,f)=>({frame:f,time:f/30,fps:30,ball:[f*10,20],ball_seg:1,ball_state:'det'}));
+ points[2]={...points[2],ball_state:'interp',ball_bracketed:true};
+ assert.equal(ballTrail(points,4/30).length,5);
+ assert.equal(ballTrail(points,2/30).length,3);
+ points[2].ball_bracketed=false;
+ assert.deepEqual(ballTrail(points,4/30).map(p=>p.frame),[3,4]);
+ points[2].ball_state='pred';points[2].ball_bracketed=true;
+ assert.deepEqual(ballTrail(points,4/30).map(p=>p.frame),[3,4]);
+});

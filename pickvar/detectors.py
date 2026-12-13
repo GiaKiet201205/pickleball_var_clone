@@ -109,19 +109,29 @@ class BallDetector:
             kw["device"] = self.device
         r = self.model.predict(frame, **kw)[0]
         out = []
+        self._last_sizes=[]
         for b in r.boxes:
             x1, y1, x2, y2 = b.xyxy[0].tolist()
             out.append(((x1 + x2) / 2, (y1 + y2) / 2, float(b.conf[0])))
+            self._last_sizes.append(((x1+x2)/2,(y1+y2)/2,max(1.,min(x2-x1,y2-y1)/2)))
         return out
+
+    def radius_at(self, point):
+        sizes=getattr(self,'_frame_sizes',[])
+        if not sizes:return None
+        closest=min(sizes,key=lambda p:(p[0]-point[0])**2+(p[1]-point[1])**2)
+        return float(closest[2]) if (closest[0]-point[0])**2+(closest[1]-point[1])**2<=9 else None
 
     def configure_ball_search(self, cfg):
         self.tiles_enabled = bool(cfg.get('ball_tiles', False))
         self.tile_imgsz = int(cfg.get('ball_tile_imgsz', 960))
         self.tile_trigger_conf = float(cfg.get('ball_tile_trigger_conf', .45))
         self.tile_overlap = min(.45,max(0.,float(cfg.get('ball_tile_overlap', .20))))
+        self.model_roi_only=bool(cfg.get('ball_model_roi_recovery',False))
 
     def _tile_candidates(self, frame):
         """Four overlapping crops, remapped into original image coordinates."""
+        if not hasattr(self,'_frame_sizes'):self._frame_sizes=[]
         h,w=frame.shape[:2]
         tw=min(w,max(32,round(w*(.5+self.tile_overlap/2))))
         th=min(h,max(32,round(h*(.5+self.tile_overlap/2))))
@@ -130,6 +140,7 @@ class BallDetector:
         for x,y in sorted(set((x,y) for x in (0,w-tw) for y in (0,h-th))):
             for px,py,c in self._predict(frame[y:y+th,x:x+tw],self.tile_imgsz):
                 candidates.append((float(px+x),float(py+y),float(c)))
+            self._frame_sizes.extend((px+x,py+y,r) for px,py,r in getattr(self,'_last_sizes',[]))
         return candidates
 
     @staticmethod
@@ -143,6 +154,7 @@ class BallDetector:
     def model_candidates(self, frame):
         """Raw model evidence, before any background or motion heuristic."""
         full=self._predict(frame,self.imgsz)
+        self._frame_sizes=list(getattr(self,'_last_sizes',[]))
         tiled=[]
         use_tiles=getattr(self,'tiles_enabled',False) and max((p[2] for p in full),default=0.)<getattr(self,'tile_trigger_conf',.45)
         if use_tiles:tiled=self._tile_candidates(frame)
@@ -174,6 +186,7 @@ class BallDetector:
                 found=self._filter_static(frame,[(float(x+lo[0]),float(y+lo[1]),c) for x,y,c in self._predict(crop,512)])
                 strong=sorted((d for d in found if d[2]>=max(.45,self.conf)),key=lambda d:d[2],reverse=True)
                 if strong and (len(strong)==1 or strong[0][2]-strong[1][2]>=.15):
+                    self._frame_sizes=[(x+lo[0],y+lo[1],r) for x,y,r in getattr(self,'_last_sizes',[])]
                     self.live_ball_path='measured_crop';return strong
         self.live_ball_path='full_frame'
         return self(frame)
@@ -184,12 +197,12 @@ class BallDetector:
         if tracker.kf is None or tracker.missed > 3:
             if detections:
                 return []
-            return self._recover_motion(frame)
+            return [] if getattr(self,'model_roi_only',False) else self._recover_motion(frame)
         position = np.asarray(tracker.kf.s[:2])
         velocity = np.asarray(tracker.kf.s[2:])*getattr(tracker,'current_dt',1.)
         predicted = position+velocity
         gate = tracker.gate_px+2*np.linalg.norm(velocity)
-        if any(np.linalg.norm(np.array(d[:2])-predicted) <= gate for d in detections):
+        if any(d[2]>=max(.45,getattr(self,'conf',.05)) and np.linalg.norm(np.array(d[:2])-predicted) <= gate for d in detections):
             return []
         center = position+.5*velocity
         radius = min(240.,max(64.,80.+1.25*np.linalg.norm(velocity)))
@@ -198,8 +211,10 @@ class BallDetector:
         hi=np.minimum([width,height],np.ceil(center+radius).astype(int))
         if np.any(hi-lo < 16):return []
         crop=frame[lo[1]:hi[1],lo[0]:hi[0]]
+        found=self._predict(crop,512)
+        self._frame_sizes=getattr(self,'_frame_sizes',[])+[(x+lo[0],y+lo[1],r) for x,y,r in getattr(self,'_last_sizes',[])]
         return self._filter_static(frame, [(float(x+lo[0]),float(y+lo[1]),conf)
-                for x,y,conf in self._predict(crop,512)])
+                for x,y,conf in found if conf>=max(.15,getattr(self,'conf',.05))])
 
     def _recover_motion(self, frame):
         """Keep established recovery, then try small green/white proposals."""

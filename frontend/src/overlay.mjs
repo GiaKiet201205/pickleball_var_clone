@@ -1,3 +1,25 @@
+// Only short, backend-bracketed interpolation joins measured flight.
+function isTrailPoint(item) {
+  return item.ball_state==='det' || item.ball_state==='interp' && item.ball_bracketed===true;
+}
+
+export function ballRingRadius(radiusPx,fit,ratio=1) {
+  const radius=Number.isFinite(radiusPx) && radiusPx>0 ? radiusPx*fit+.5*ratio : 2.5*ratio;
+  return Math.max(1.5*ratio,Math.min(5*ratio,radius));
+}
+
+export function defaultInCalls(calls, markers) {
+  const result=calls.slice();
+  for(const marker of markers){
+    if(marker.type!=='bounce' || marker.result_kind!=='contact_review_marker' || !Number.isFinite(marker.t) ||
+       !Array.isArray(marker.image_xy) || marker.image_xy.length!==2 || !marker.image_xy.every(Number.isFinite))continue;
+    if(result.some(call=>call.frame===marker.frame && call.source===marker.source))continue;
+    result.push({...marker,verdict:'IN',decision_code:1,result_kind:'single_camera_estimate',
+      decision_method:'user_default_in',rule_reason:'default_in',estimated:true});
+  }
+  return result.sort((a,b)=>a.t-b.t);
+}
+
 // A frame remains on screen from its PTS until the next frame's PTS.
 // Nearest-neighbour selection can draw the NEXT frame before it is displayed.
 export function annotationAt(annotations, time) {
@@ -35,14 +57,14 @@ export function ballTrail(annotations, time, duration = .28) {
     while(index>=0 && !annotations[index].ball && time-annotations[index].time<.2)index--;
   }
   const current=streaming ? annotations[index] : annotationAt(annotations,time);
-  if(!current?.ball || current.ball_state && current.ball_state!=='det' || streaming && time-current.time>.2)return [];
+  if(!current?.ball || current.ball_state && !isTrailPoint(current) || streaming && time-current.time>.2)return [];
   low=index+1;
   const points=[];
   let previous=current;
   for (let i=low-1;i>=0 && points.length<24;i--) {
     const item=annotations[i];
     if (current.time-item.time>duration || !item.ball ||
-        item.ball_state && item.ball_state!=='det' ||
+        item.ball_state && !isTrailPoint(item) ||
         item.ball_seg!==current.ball_seg || previous.time-item.time>(item.transport==='frames' ? Math.min(.2,1.6/(item.sample_fps || 30)) : 1.6/(item.fps || 30))) break;
     points.push(item);
     previous=item;
@@ -111,6 +133,13 @@ export function mergeLandingDisplays(events,recent) {
   return result.sort((a,b)=>(a.ground_time??a.t)-(b.ground_time??b.t));
 }
 
+
+export function visibleContactMarkers(events,time,sceneId) {
+  return events.filter(e=>e.result_kind==='contact_review_marker' && e.type==='bounce' &&
+    Number.isFinite(e.t) && time>=e.t && time-e.t<1.2 &&
+    (sceneId==null || e.scene_id==null || e.scene_id===sceneId) &&
+    Array.isArray(e.image_xy) && e.image_xy.length===2 && e.image_xy.every(Number.isFinite));
+}
 
 export function landingCallLabel(call) {
   if (!isBinaryLandingCall(call)) return '';

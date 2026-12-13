@@ -202,9 +202,11 @@ class FrameStreamAnalyzer:
                 dets=detector.stream_frame(frame,self.tracker,force_full=refresh_ball)
                 if detector.live_ball_path=='full_frame':self.last_full_ball_t=t
             else:dets=detector(frame)
-            if self.cfg['analyze'].get('ball_local_recovery',True):dets.extend(detector.recover(frame,self.tracker,dets))
+            if self.cfg['analyze'].get('ball_local_recovery',True) or self.cfg['analyze'].get('ball_model_roi_recovery',False):dets.extend(detector.recover(frame,self.tracker,dets))
             point=self.tracker.update(t*self.tracking_fps,dets,dt=self.tracker.current_dt)
             if point:
+                if point.get('state')=='det' and callable(getattr(type(detector),'radius_at',None)):
+                    point['radius_px']=detector.radius_at([point['x'],point['y']])
                 point['f']=f;point['t']=t
                 if not sparse and not cut:
                     self.raw.extend(anchored_pixel_samples(header.get('ball_pixels'),self.raw[-1] if self.raw else None,point))
@@ -256,6 +258,7 @@ class FrameStreamAnalyzer:
                         ball=[point['x'],point['y']] if point and point.get('state') in ('det','pred') else None,
                         court_corners=(self.projections.get(f) or {}).get('corners'),
                         ball_state=point.get('state') if point else None,ball_seg=point.get('seg') if point else None,
+                        ball_radius_px=point.get('radius_px') if point else None,
                         primary_view=self.primary.status() if self.primary else None)
         public_summary=[dict(id=label,team=('A' if label=='P1' else 'B') if self.mode=='singles' else ('A' if label in ('P1','P2') else 'B'),
                              hit_count=0,tracked_frames=self.tracked[label]) for label in ('P1','P2')+(() if self.mode=='singles' else ('P3','P4'))]

@@ -433,6 +433,25 @@ def final_paddle_flag(event, poses, events, scale, fps):
     return None
 
 
+def temporal_paddle_flag(event, pose_cache, events, scale, fps):
+    """Check the contact location across a brief pose dropout.
+
+    Both sides must independently place this location near a wrist/forearm
+    and above the feet. Do not follow the ball to a later, separate stroke.
+    """
+    frame=int(event['frame'])
+    reason=final_paddle_flag(event,pose_cache.get(frame,[]),events,scale,fps)
+    if reason:return reason
+    radius=max(1,round(.033*fps))
+    def supported(frames):
+        return any(final_paddle_flag(event,pose_cache.get(f,[]),events,scale,fps)
+                   for f in frames)
+    if (supported(range(frame-radius,frame)) and
+            supported(range(frame+1,frame+radius+1))):
+        return 'temporal_racket_proximity'
+    return None
+
+
 def smooth_shadow_v8(e,track,scale,fps):
     """Smooth monotonic 2D flight is weak evidence for a shadow-only impact."""
     if e.get("source")!="shadow_convergence" or e.get("image_xy") is None:return None
@@ -595,6 +614,10 @@ def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,po
         occluded_candidates+=curved_occluded_turns(track,spans,fps,scale,weak_floor=weak_support_floor,anchor_conf=weak_anchor_conf)
         occluded_candidates+=partial_occluded_turns(track,spans,fps,scale,weak_floor=weak_support_floor,anchor_conf=weak_anchor_conf)
     wanted={int(e["frame"]) for e in merged+recovered+refined+gap_candidates+timed_candidates+occluded_candidates}
+    # Never borrow pose across an analysis span/scene boundary.
+    radius=max(1,round(.033*fps))
+    wanted.update(k for f in list(wanted) for s in spans if s['start']<=f<=s['end']
+                  for k in range(max(s['start'],f-radius),min(s['end'],f+radius)+1))
     pose_cache={}
     if wanted:
         if pose_model is None:raise RuntimeError("V8.1 requires existing pose weights")
@@ -675,7 +698,9 @@ def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,po
     def final_racket_filter(items):
         kept=[]
         for e in items:
-            reason=final_paddle_flag(e,pose_cache.get(e["frame"],[]),events,scale,fps)
+            local_poses={f:pose_cache.get(f,[]) for f in range(e['frame']-radius,e['frame']+radius+1)
+                         if any(s['start']<=e['frame']<=s['end'] and s['start']<=f<=s['end'] for s in spans)}
+            reason=temporal_paddle_flag(e,local_poses,events,scale,fps)
             if reason:
                 deferred.append(dict(e,proposal_status="deferred",review_reason=reason))
             else:kept.append(e)

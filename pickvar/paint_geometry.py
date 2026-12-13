@@ -612,6 +612,48 @@ def estimate_retained_geometry(video,events,proxies,snapshots,meta,check=None,ba
                 review_only=True,estimated=True,note="Conditional single-camera geometry; no official bounce calls.")
 
 
+def public_contact_markers(events, geometry_result):
+    """Retain localized contact candidates even when line geometry is ambiguous.
+
+    A marker remains a review estimate. Deferred strokes and extrapolated
+    landings cannot enter this channel, and no IN/OUT verdict is inferred.
+    """
+    rows={(int(row['frame']),row['source']):row for row in geometry_result['rows']}
+    markers=[]
+    for event in events:
+        if (event.get('type')!='bounce' or event.get('proposal_status')!='retained'
+                or event.get('short_exit_estimate') or event.get('marker_only')):continue
+        row=rows.get((int(event['frame']),event['source']))
+        if row is None or row.get('proxy_status') not in ('proxy','fitted_proxy','bounded_proxy'):continue
+        point=row.get('contact')
+        if point is None or np.shape(point)!=(2,) or not np.isfinite(point).all():continue
+        time=event.get('t')
+        if time is None or not np.isfinite(time):continue
+        markers.append(dict(type='bounce',frame=event['frame'],frame_exact=event.get('frame_exact',float(event['frame'])),t=time,
+            image_xy=list(point),scene_id=event.get('scene_id'),
+            source=event['source'],result_kind='contact_review_marker',
+            needs_review=True,ground_contact=event.get('ground_contact','unconfirmed')))
+    return sorted(markers,key=lambda e:e['t'])
+
+
+def apply_default_in(calls, markers):
+    """User policy: localized review contacts default to IN; retain measured OUT.
+
+    Preserve ground evidence and provenance. This policy does not turn a
+    deferred stroke, forecast, or absent observation into a floor contact.
+    """
+    result=list(calls)
+    published={(e['frame'],e['source']) for e in calls}
+    for marker in markers:
+        if (marker['frame'],marker['source']) in published:continue
+        result.append(dict(marker,frame_exact=float(marker.get('frame_exact',marker['frame'])),
+            verdict='IN',decision_code=1,result_kind='single_camera_estimate',
+            decision_method='user_default_in',rule_reason='default_in',
+            estimated=True,line_call_confidence='estimated',review_only=True))
+        published.add((marker['frame'],marker['source']))
+    return sorted(result,key=lambda e:e.get('frame_exact',e['frame']))
+
+
 def public_landing_estimates(events,geometry_result):
     """Expose binary *estimates*, not confirmed bounces or official calls.
 

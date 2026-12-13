@@ -71,7 +71,7 @@ export class PixelBallTrail {
     if(!ball)ball=findMovingBall(image,before,last.ball,{radius:2,expectedArea:this.profile.area,expectedColor:this.profile.color,maxSpan:Math.max(14,18*scale),requireMotion:false});
     if(!ball){this.tracking=false;return;}
     if(Math.hypot(ball.x-last.ball[0],ball.y-last.ball[1])>1)this.velocity=[(ball.x-last.ball[0])/age,(ball.y-last.ball[1])/age];
-    this.points.push({time:current.time,ball:[ball.x,ball.y],ball_seg:this.segment,ball_state:'det'});
+    this.points.push({time:current.time,ball:[ball.x,ball.y],ball_radius_px:Math.sqrt(ball.area/Math.PI),ball_seg:this.segment,ball_state:'det'});
     this.points=this.points.filter(p=>current.time-p.time<1);
   }
   seed(annotation){
@@ -98,7 +98,7 @@ export class PixelBallTrail {
     this.profile=profile;this.tracking=true;
     const prior=this.backendSamples.at(-2);
     if(prior && annotation.time>prior.time){const dt=annotation.time-prior.time;this.velocity=[(annotation.ball[0]-prior.ball[0])/dt,(annotation.ball[1]-prior.ball[1])/dt];}
-    this.points=[{time:frame.time,ball:[profile.x,profile.y],ball_seg:this.segment,ball_state:'det'}];
+    this.points=[{time:frame.time,ball:[profile.x,profile.y],ball_radius_px:Math.sqrt(profile.area/Math.PI),ball_seg:this.segment,ball_state:'det'}];
     for(let i=index+1;i<this.frames.length && this.tracking;i++)this.follow(this.frames[i-1],this.frames[i]);
   }
   observations(time){

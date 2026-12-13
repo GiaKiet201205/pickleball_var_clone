@@ -355,3 +355,39 @@ an IN estimate at 3044 and OUT estimates at 3070, 3087, 3100 and 3109.
 contain the example and evidence. This is a development example, not manually
 labeled IN/OUT accuracy or a certified line decision. Old analysis jobs need to
 be analyzed again to pick up the new pipeline.
+
+### Hai kết quả IN/OUT và hiển thị bóng
+
+Theo thiết lập người dùng, ứng viên chạm sân đã qua bộ lọc và có vị trí tiếp
+xúc nhưng chưa có kết luận đường biên sẽ được tính `1 = IN`. Kết quả OUT đã
+được suy luận từ hình học vẫn giữ `2 = OUT`. `decision_method=user_default_in`
+lưu nguồn quyết định mặc định; trạng thái bằng chứng chạm đất không bị nâng
+thành confirmed. Không tạo điểm chạm từ cú đánh đã bị tạm hoãn hay vị trí
+ngoại suy thiếu neo. Giao diện không còn nhãn vàng “Cần xem lại”.
+
+Viền bóng là một vòng tròn mảnh, bán kính tính từ cạnh ngắn bbox detection,
+giới hạn 1,5–5 CSS px, mặc định 2,5 px khi chưa có kích thước. Quỹ đạo hiển thị
+nối các khoảng nội suy ngắn đã có detection ở hai đầu trong cùng đoạn track;
+điểm nội suy vẫn không được dùng làm bằng chứng bóng chạm sân. Khi chạy live,
+viền có thể lấy từ phép đo pixel hiện tại để không mất dấu chỉ vì backend
+trả detection trễ. Không vẽ viền tại vị trí dự đoán chưa được quan sát.
+
+`ball_model_roi_recovery` bật quét YOLO trong vùng nhỏ gần track khi detection
+còn yếu hoặc bị mất. Phép quét này không khởi tạo track bằng heuristic màu.
+Nó tốn thêm inference ở frame khó; số frame có detection không phải accuracy.
+`display_ball` bổ sung các detection neural đã có nhưng bị tracker bỏ qua khi
+chúng tạo thành đoạn chuyển động ngắn, không mơ hồ, trong cùng cảnh. Nó không
+thay đổi `ball` dùng suy luận sự kiện. Khoảng không có detection vẫn để trống.
+
+Kiểm tra cục bộ: quét ROI trên 72 frame (30–101) của `hard_train.mp4` không
+thêm detection được liên kết (7/72 trước và sau). Mẫu PPA frame 49–72
+có 2 frame thêm candidate ROI nhưng vẫn 17/24 frame liên kết trước và sau.
+Khôi phục hiển thị trên cache
+`diag_model_v2_tracker_v3` thêm 3 điểm đo (5231–5233); đã xem ảnh gốc ở 5232.
+Báo cáo nằm trong `outputs/ball_roi_check/`. Đây là kiểm tra phát triển,
+không phải số đo precision/recall hay cam kết bám bóng liên tục.
+
+Bộ lọc vợt kiểm tra thêm tư thế trong khoảng 33 ms mỗi phía của ứng viên.
+Nếu frame giữa bị mờ, cả trước và sau phải có bằng chứng vị trí ứng viên
+nằm gần cổ tay/cẳng tay và cách bàn chân trước khi tạm hoãn. Không nối qua
+ranh giới cảnh hoặc đi theo bóng sang một cú đánh sau đó.

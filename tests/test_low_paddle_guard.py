@@ -34,5 +34,18 @@ class LowPaddleGuardTests(unittest.TestCase):
         self.assertIsNone(final_paddle_flag(low,[pose],[dict(real,source='trajectory_inference')],1.,30))
         self.assertEqual(final_paddle_flag(low,[pose],[real],1.,30),'near_observed_racket_contact')
 
+class TemporalPaddleTests(unittest.TestCase):
+    pose = LowPaddleGuardTests.pose
+    def test_blurred_contact_frame_needs_support_on_both_sides(self):
+        from pickvar.bounce_v81 import temporal_paddle_flag
+        pose=self.pose()
+        event=dict(frame=30,image_xy=[155,250])
+        cache={29:[pose],30:[],31:[pose]}
+        self.assertEqual(temporal_paddle_flag(event,cache,[],1,30),'temporal_racket_proximity')
+        self.assertIsNone(temporal_paddle_flag(event,{29:[pose]},[],1,30))
+        self.assertIsNone(temporal_paddle_flag(event,{27:[pose],33:[pose]},[],1,30))
+        floor=dict(frame=30,image_xy=[175,295])
+        self.assertIsNone(temporal_paddle_flag(floor,cache,[],1,30))
+
 
 if __name__=="__main__":unittest.main()

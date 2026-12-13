@@ -524,6 +524,7 @@ def _run_analysis(
 
             annotation = {
                 "frame": frame,
+                "scene_id": (video_meta.get("primary_view") or {}).get("scene_id", 0),
                 "time": video_meta.get("frame_time", frame / fps),
                 "fps": fps,
                 "view": cfg['cameras'][video_meta.get('effective_camera',camera)]['view'],
@@ -592,10 +593,13 @@ def _run_analysis(
         players, events, heatmap = _player_summary(result, mode, label_history)
         bounces = [event for event in events if event["type"] == "bounce" and event.get('ground_contact') in ('confirmed','estimated')]
         landing_estimates=[]
+        contact_markers=[]
         if binary_upload:
-            from pickvar.paint_geometry import public_landing_estimates
+            from pickvar.paint_geometry import public_landing_estimates, public_contact_markers, apply_default_in
             geometry=result["full_court_geometry"]
             landing_estimates=public_landing_estimates(result["events"],geometry)
+            contact_markers=public_contact_markers(result["events"],geometry)
+            landing_estimates=apply_default_in(landing_estimates,contact_markers)
             trajectory_exits=result.get("trajectory_exits",[])
             result["meta"]["trajectory_exit_count"]=len(trajectory_exits)
             print("[VAR] OUT trajectory (inferred, no ground contact):",[(e["frame"],round(e["t"],3)) for e in trajectory_exits],flush=True)
@@ -642,7 +646,7 @@ def _run_analysis(
             for e in events:
                 for key in ("verdict","spatial_verdict","final","candidate"):e.pop(key,None)
         # Publish cleaned ball coordinates on the original per-frame time grid.
-        final_ball = {point['f']: point for point in result['ball']}
+        final_ball = {point['f']: point for point in result.get('display_ball',result['ball'])}
         call_frames={}
         for event in events:
             if event['type']=='bounce' and event.get('ground_contact') in ('confirmed','estimated') and event.get('verdict'):
@@ -657,6 +661,8 @@ def _run_analysis(
             annotation['ball'] = [point['x'], point['y']] if point and point['state'] in ('det','interp') else None
             annotation['ball_state'] = point['state'] if point else None
             annotation['ball_seg'] = point['seg'] if point else None
+            annotation['ball_radius_px'] = point.get('radius_px') if point else None
+            annotation['ball_bracketed'] = bool(point and point['state']=='interp')
             # The final replay uses stored detections, not a live label snapshot.
             persons = result['players'].get(annotation['frame'], [])
             annotation['players'] = [
@@ -684,7 +690,7 @@ def _run_analysis(
                 "meta": result["meta"],
                 "summary": {
                     "duration_seconds": round(duration, 2),
-                    "total_bounces": len(bounces),
+                    "total_bounces": len(landing_estimates) if binary_upload else len(bounces),
                     "measured_ball_frames":sum(p.get("state")=="det" for p in result["ball"]),
                     "interpolated_ball_frames":sum(p.get("state")=="interp" for p in result["ball"]),
                     "players": players,
@@ -692,7 +698,8 @@ def _run_analysis(
                 "heatmap": heatmap,
                 "heatmap_space": ('court_meters' if result['meta']['calibrated'] else 'normalized_court') if heatmap else 'unavailable',
                 "events": events,
-                **({"landing_estimates":landing_estimates,"trajectory_exits":trajectory_exits} if binary_upload else {}),
+                **({"landing_estimates":landing_estimates,"trajectory_exits":trajectory_exits,
+                    "contact_markers":contact_markers} if binary_upload else {}),
                 "annotations": annotations,
             },
             _analysis=review_analysis,

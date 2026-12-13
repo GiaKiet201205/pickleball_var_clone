@@ -336,17 +336,19 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                     observations["tiled_frames"]+=int(stats.get("tiled",False))
                     observations["static_removed_candidates"]+=int(stats.get("removed_static",0))
                 observations["inference_frames"]+=1
-                if acfg.get('ball_local_recovery', True):
+                if acfg.get('ball_local_recovery', True) or acfg.get('ball_model_roi_recovery',False):
                     extra=detector.recover(frame, tracker, dets)
                     observations["local_recovery_frames"]+=int(bool(extra));dets.extend(extra)
                 cached_dets=list(dets)
             timing['ball'] += time.perf_counter()-tick
             if v81_enabled:
                 v81_raw[f] = [tuple(map(float,d)) for d in dets]
-                if backfill_enabled:backfill_times[f]=info["frame_time"]
+                backfill_times[f]=info["frame_time"]
                 v81_court[f] = near.current if near is not None else None
             observations["candidate_frames"]+=int(bool(dets))
             o = tracker.update(f, dets)
+            if o and o.get('state')=='det' and hasattr(detector,'radius_at'):
+                o['radius_px']=detector.radius_at([o['x'],o['y']])
             if o and o.get("state")=="pred":observations["predicted_frames"]+=1
             if dets and (not o or o.get("state")!="det"):observations["tracker_unassociated_frames"]+=1
             if near is not None and near.current:observations["court_detected_frames"]+=1
@@ -460,6 +462,11 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         from .line_call_extensions import trajectory_exits
         exit_estimates=trajectory_exits(ball,analysis_spans,paint_history,v81_result["retained"],fps,info["width"],info["height"])
         observations["trajectory_exit_estimates"]=len(exit_estimates)
+    display_ball=ball
+    if v81_enabled:
+        from .display_track import recover_display_track
+        display_ball=recover_display_track(ball,v81_raw,analysis_spans,backfill_times,fps,info['width'],f)
+        observations['display_recovered_frames']=len(display_ball)-len(ball)
     elapsed = time.perf_counter()-started
     return {
         "meta": {"cam": cam, "view": view, "video": str(video), "fps": fps, "width": info["width"],
@@ -474,7 +481,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                  'contact_observations': dict(observations),
                  'camera_selection':view_selection,'requested_camera':requested_cam,
                  'near_court_status':near.status() if near is not None else None},
-        "ball": ball, "players": players, "events": events,
+        "ball": ball, "display_ball": display_ball, "players": players, "events": events,
         'court_projections':near.history if near is not None else {},
         **({'bounce_v81':v81_result} if v81_result is not None else {}),
         **({'track_backfill':backfill_result} if backfill_result is not None else {}),
