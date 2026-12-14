@@ -45,20 +45,22 @@ export class PixelBallTrail {
   }
   capture(video,time){
     if(!video.videoWidth || this.frames.at(-1)?.time>=time)return;
-    if(this.width!==video.videoWidth || this.height!==video.videoHeight){this.reset();this.pool=[];this.width=video.videoWidth;this.height=video.videoHeight;}
-    const surface=this.pool[this.cursor] ||= this.canvas();this.cursor=(this.cursor+1)%36;
+    if(this.width!==video.videoWidth || this.height!==video.videoHeight){this.reset();this.pool=[];this.cursor=0;this.width=video.videoWidth;this.height=video.videoHeight;
+      // Bound the replay surfaces used to catch up from a late detection.
+      this.capacity=Math.max(3,Math.min(36,Math.floor(96*1024*1024/(4*this.width*this.height))));}
+    const surface=this.pool[this.cursor] ||= this.canvas();this.cursor=(this.cursor+1)%this.capacity;
     this.frames=this.frames.filter(f=>f.surface!==surface);
     if(surface.canvas.width!==this.width || surface.canvas.height!==this.height){surface.canvas.width=this.width;surface.canvas.height=this.height;}
     surface.ctx.drawImage(video,0,0);
     const current={time,surface};const previous=this.frames.at(-1);
-    if(previous && this.cut(previous.surface.canvas,surface.canvas)){this.points=[];this.enabled=false;this.tracking=false;this.segment++;}
+    if(previous && this.cut(previous.surface.canvas,surface.canvas)){this.reset();}
     this.frames.push(current);
     if(this.tracking && previous)this.follow(previous,current);
   }
   follow(previous,current){
     const last=this.points.at(-1);if(!last || current.time<=last.time)return;
     const age=current.time-last.time;if(age>.075 || current.time-this.seedTime>.45){this.tracking=false;return;}
-    const speed=Math.hypot(...this.velocity),radius=Math.min(80,Math.max(speed ? 12 : 40,8+speed*age*1.8));
+    const speed=Math.hypot(...this.velocity),radius=Math.min(100,Math.max(speed ? 16 : Math.max(40,this.width*.035),8+speed*age*1.8));
     const prediction=[last.ball[0]+this.velocity[0]*age,last.ball[1]+this.velocity[1]*age];
     const left=Math.max(0,Math.floor(prediction[0]-radius)),top=Math.max(0,Math.floor(prediction[1]-radius));
     const right=Math.min(this.width,Math.ceil(prediction[0]+radius)),bottom=Math.min(this.height,Math.ceil(prediction[1]+radius));
@@ -69,7 +71,9 @@ export class PixelBallTrail {
     // Broadcast files can encode the same image twice. A still-visible ball
     // is an image observation; it must not trigger a broad reacquisition.
     if(!ball)ball=findMovingBall(image,before,last.ball,{radius:2,expectedArea:this.profile.area,expectedColor:this.profile.color,maxSpan:Math.max(14,18*scale),requireMotion:false});
-    if(!ball){this.tracking=false;return;}
+    // A line can hide the ball for one frame. Retry inside the age gate
+    // without inserting a predicted sample into the path.
+    if(!ball)return;
     if(Math.hypot(ball.x-last.ball[0],ball.y-last.ball[1])>1)this.velocity=[(ball.x-last.ball[0])/age,(ball.y-last.ball[1])/age];
     this.points.push({time:current.time,ball:[ball.x,ball.y],ball_radius_px:Math.sqrt(ball.area/Math.PI),ball_seg:this.segment,ball_state:'det'});
     this.points=this.points.filter(p=>current.time-p.time<1);
@@ -80,8 +84,8 @@ export class PixelBallTrail {
     this.backendSamples=this.backendSamples.filter(p=>annotation.time-p.time<.4 && p.ball_seg===annotation.ball_seg && p.time<annotation.time);
     this.backendSamples.push(annotation);
     let index=0;for(let i=1;i<this.frames.length;i++)if(Math.abs(this.frames[i].time-annotation.time)<Math.abs(this.frames[index].time-annotation.time))index=i;
-    const frame=this.frames[index];if(Math.abs(frame.time-annotation.time)>.035)return;
-    const old=this.points.find(p=>Math.abs(p.time-frame.time)<.02);
+    const frame=this.frames[index];if(Math.abs(frame.time-annotation.time)>1e-5)return;
+    const old=this.points.find(p=>Math.abs(p.time-frame.time)<1e-5);
     if(this.tracking && old && this.backendSegment===annotation.ball_seg && Math.hypot(old.ball[0]-annotation.ball[0],old.ball[1]-annotation.ball[1])<6){this.seedTime=annotation.time;return;}
     const reference=this.backendSegment===annotation.ball_seg ? this.profile : null;
     this.backendSegment=annotation.ball_seg;this.segment++;this.enabled=true;this.tracking=false;this.velocity=[0,0];

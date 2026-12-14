@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { analysisClientId,nextAnalysisSequence } from "./analysisSession.mjs";
 import { PixelBallTrail } from "./pixelBallTrail.mjs";
-import { annotationAt, ballTrail, peopleAnnotationAt, courtAnnotationAt, stampEventArrivals, visibleLineCall, liveLandingDisplays, mergeLandingDisplays, isBinaryLandingCall, landingCallLabel, ballRingRadius, resultLandingCalls } from "./overlay.mjs";
+import { liveBallOverlay, annotationAt, ballTrail, peopleAnnotationAt, courtAnnotationAt, stampEventArrivals, visibleLineCall, liveLandingDisplays, mergeLandingDisplays, isBinaryLandingCall, landingCallLabel, ballRingRadius, resultLandingCalls } from "./overlay.mjs";
 import { API_BASE, getHealth, startAnalysis, getAnalysis, cancelAnalysis } from "./api.js";
 import { FrameStreamClient,frameSocketUrl,upsertAnnotation,mergeStreamEvents } from "./frameStream.mjs";
 import ReplayPanel from "./ReplayPanel.jsx";
@@ -148,10 +148,11 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
     context.fillText(number,anchorX+5*ratio,anchorY+3*ratio);
   }
 
-  const pixelPath=pixelTracker?.trail(mediaTime);
-  const trail=pixelPath?.length>=2 ? pixelPath : ballTrail(annotations,mediaTime);
+  const {trail,ring,source}=live
+    ? liveBallOverlay(annotations,mediaTime,pixelTracker?.trail(mediaTime))
+    : {trail:ballTrail(annotations,mediaTime),ring:annotation,source:'detector'};
   canvas.dataset.trailTime=String(trail.at(-1)?.time ?? '');
-  canvas.dataset.trailSource=pixelPath?.length>=2 ? 'pixels' : 'detector';
+  canvas.dataset.trailSource=source;
   context.lineCap="round";
   // Leave the newest ball position clear so the real ball stays visible.
   for (let i=1;i<trail.length;i++) {
@@ -164,8 +165,6 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
     context.stroke();
   }
   // A current measurement is distinct from an interpolated/predicted location.
-  const pixelBall=pixelPath?.at(-1);
-  const ring=pixelBall && mediaTime-pixelBall.time<=.04 ? pixelBall : annotation;
   if(ring?.ball && (ring.ball_state==='det' || ring.ball_state==='interp' && ring.ball_bracketed)){
     const [bx,by]=ring.ball;
     const x=offsetX+bx*fit,y=offsetY+by*fit;
@@ -371,7 +370,7 @@ function App() {
     clockThrottle.current=0;pixelTrail.current?.reset();
     committedEvents.current=[];eventArrivals.current=new Map();setLiveAnnotations([]);setLiveEvents([]);setMediaTime(0);setReviewRequest(null);setJobId(null);
     setJob({transport:'frames',state:'ready',mode});
-    const client=new FrameStreamClient({url:frameSocketUrl(API_BASE),camera,mode,source:cameraStream ? 'camera' : 'file',maxInFlight:1,latestOnly:true,ballObservations:t=>pixelTrail.current?.observations(t) || [],
+    const client=new FrameStreamClient({url:frameSocketUrl(API_BASE),camera,mode,source:cameraStream ? 'camera' : 'file',maxInFlight:1,latestOnly:true,
       onStatus:status=>{if(!active)return;if(status.state==='error')setError(status.message);
         if(status.id)setJobId(status.id);
         setJob(previous=>({...previous,transport:'frames',connection:status.state}));
@@ -570,7 +569,7 @@ function App() {
                 <VideoWithOverlay
                   source={previewUrl}
                   mediaRef={mainVideoRef}
-                  pixelTrailRef={undefined}
+                  pixelTrailRef={useFrameStream ? pixelTrail : undefined}
                   analysisPending={!!file && offlineAnalysis && job?.state!=='completed' && job?.state!=='failed'}
                   annotations={useFrameStream ? liveAnnotations : job?.state==='completed' ? result?.annotations || [] : []}
                   lineCalls={useFrameStream || job?.state==='completed' ? videoLandingCalls : []}

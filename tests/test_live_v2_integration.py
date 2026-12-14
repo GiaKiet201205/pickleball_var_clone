@@ -39,6 +39,36 @@ class LiveV2IntegrationTests(unittest.TestCase):
         self.assertEqual(d._predict.call_count,1)
         self.assertEqual(d._predict.call_args.args[1],1280)
 
+    def test_static_background_still_refreshes_paint_without_resetting_ball(self):
+        cfg=load_config()
+        cfg['analyze'].update(stream_multi_ball=True,live_static_check_s=1.,
+                              court_background_hold=True,ball_side_recovery=False)
+        detector=MagicMock(return_value=[])
+        pose=MagicMock(return_value=[])
+        pose.track.return_value=[]
+        engine=FrameStreamAnalyzer(cfg,'side','doubles',LiveEventSummary,lambda *a:{},lambda _: (detector,pose))
+        frame=np.zeros((360,640,3),np.uint8)
+        def submit(t):
+            return engine.process(dict(time=t,fps=30,epoch=0,sequence=round(t*30)+1),frame)
+        with patch('pickvar.primary_view.detect_court_from_lines',return_value=None):
+            submit(0.)
+        corners=[[220,90],[420,90],[550,320],[90,320]]
+        engine.static_court=dict(corners=corners)
+        engine.static_check_t=0.
+        engine.primary.background=MagicMock()
+        engine.primary.background.verify.return_value={'verified':True,'displacement_px':0.}
+        engine.primary.accepted=True
+        submit(.5)
+        previous=engine.live_engine
+        corrected=[[x+3,y] for x,y in corners]
+        with patch.object(engine.primary,'update',return_value=True) as gate, \
+             patch.object(engine.near,'update',return_value=(dict(corners=corrected),True)) as fit:
+            result=submit(1.)
+        gate.assert_called_once()
+        fit.assert_called_once()
+        self.assertIs(engine.live_engine,previous)
+        self.assertEqual(result['annotation']['court_corners'],corrected)
+
     def test_global_scan_cannot_starve_roi_even_when_source_is_sparse(self):
         class Detector:
             def __init__(self):self.calls=[]

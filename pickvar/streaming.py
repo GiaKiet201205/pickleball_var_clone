@@ -182,11 +182,14 @@ class FrameStreamAnalyzer:
             if self.static_check_t is None or t-self.static_check_t>=float(acfg.get('live_static_check_s',1.0)):
                 self.static_check_t=t
                 check=self.primary.background.verify(frame) if self.primary.background is not None else {}
-                if not check.get('verified') or check.get('displacement_px',0.)>2.5:
-                    self.static_court=None;self.static_reference=None
-                    self.primary.last_check=-10**9
-                    if check.get('verified') or check.get('reason')=='camera_moved_too_far':
-                        self.near.reset_geometry();self.primary.reference=None;self._reset_live_engine();cut=True
+                # A stationary background confirms camera pose, not line accuracy.
+                # Refit on this very frame, retaining the stabilizer's sample history.
+                self.static_court=None
+                self.primary.last_check=-10**9
+                self.near.last_refresh=-10**9
+                if ((check.get('verified') and check.get('displacement_px',0.)>2.5)
+                        or check.get('reason')=='camera_moved_too_far'):
+                    self.near.reset_geometry();self.primary.reference=None;self._reset_live_engine();cut=True
 
         accepted=self.camera is not None
         if self.primary is not None and self.static_court is not None:
@@ -217,7 +220,7 @@ class FrameStreamAnalyzer:
             elif self.primary is not None and self.primary.last_check==f:
                 snapshot,_=self.near.update(f,frame,detected=self.primary.detected)
             else:snapshot,_=self.near.update(f,frame)
-            if multi and accepted and snapshot and not snapshot.get('geometry_held') and self.static_court is None and self.primary is not None and self.primary.background is not None and self.primary.background.descriptors is not None:
+            if multi and accepted and snapshot and self.near.last_good==f and not snapshot.get('geometry_held') and self.static_court is None and self.primary is not None and self.primary.background is not None and self.primary.background.descriptors is not None:
                 # Use the existing stabilizer's fresh polygon; verify reference
                 # before holding. Do not treat an unverified hold as a valid court.
                 if self.primary.background.set_reference(frame,snapshot['corners']):

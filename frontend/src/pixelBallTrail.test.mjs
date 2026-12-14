@@ -39,3 +39,26 @@ test('an unrelated larger moving object with the ball color cannot take its trac
  const image=patch([[25,18,[240,240,0],9]]);
  assert.equal(findMovingBall(image,patch(),[28,21],{radius:25,expectedArea:9,expectedColor:[Math.SQRT1_2,Math.SQRT1_2,0]}),null);
 });
+
+import {PixelBallTrail} from './pixelBallTrail.mjs';
+import {liveBallOverlay} from './overlay.mjs';
+
+test('late detection catches up through buffered frames without inventing a missing point',()=>{
+ const tracker=Object.create(PixelBallTrail.prototype);
+ tracker.segment=0;
+ tracker.reset();
+ tracker.width=80;tracker.height=60;
+ tracker.frames=[10,20,30,null,50].map((x,i)=>({
+   time:i/30,surface:{canvas:patch(x===null?[]:[[x,20]])}
+ }));
+ tracker.read=image=>image;
+ const det={time:1/30,ball:[21,21],ball_state:'det',ball_seg:1,transport:'frames',live_v2:true};
+ tracker.seed(det);
+ const time=4/30;
+ const view=liveBallOverlay([det],time,tracker.trail(time));
+ assert.deepEqual(view.ring.ball,[51,21]);
+ assert.deepEqual(view.trail.map(p=>p.time),[1/30,2/30,4/30]);
+ assert.equal(liveBallOverlay([det],time+.033,view.trail).ring,null);
+ assert.deepEqual(liveBallOverlay([det],time+.033,[]).trail,[]);
+ assert.equal(liveBallOverlay([det],det.time,[]).ring,det);
+});
