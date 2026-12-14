@@ -79,7 +79,7 @@ def warm_live_models(cfg):
             if not path.is_file():continue
             model=load_yolo(path)
             sizes={size,640} if path.name==Path(a['player'].get('person_model','yolo11m.pt')).name else {size}
-            if path.name in (Path(a['ball_model']).name,Path(a.get('side_ball_model','models/ball_side_primary.pt')).name):sizes.add(512)
+            if path.name in (Path(a['ball_model']).name,Path(a.get('side_ball_model','models/ball_side_primary.pt')).name):sizes.update({512,int(a.get('live_ball_imgsz',1280))})
             if path.name==Path(a['paddle_model']).name:sizes.add(640)
             for sample_size in sizes:
                 for shape in ((1920,1080,3),(1080,1920,3),(640,640,3)):
