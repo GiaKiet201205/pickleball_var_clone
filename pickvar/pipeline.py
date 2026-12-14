@@ -118,6 +118,10 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     view = cfg["cameras"][cam]["view"]
     info = video_info(video)
     fps = info["fps"]
+    fast_buffer=bool(acfg.get('buffered_fast',False))
+    if fast_buffer:
+        # Five pose refreshes per source second; never skip ball frames.
+        acfg['pose_stride']=max(1,round(fps/5))
     start_frame=max(0,int(start_frame))
     info['camera_selection']=view_selection
     info['effective_camera']=cam
@@ -332,7 +336,10 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
             if duplicate:
                 dets=list(cached_dets);observations['identical_frames_reused']+=1
             else:
-                dets = detector(frame)
+                if fast_buffer:
+                    dets=detector.buffered_frame(frame,tracker,force_full=(f%max(1,round(fps*.25))==0 or bool(primary and primary.changed)),
+                        corners=near.current.get('corners') if near is not None and near.current else None)
+                else:dets = detector(frame)
                 stats=getattr(detector,"last_detection_stats",{})
                 if isinstance(stats,dict):
                     for k in ("full_candidates","tile_candidates","raw_candidates","filtered_candidates"):
@@ -341,7 +348,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                     observations["tiled_frames"]+=int(stats.get("tiled",False))
                     observations["static_removed_candidates"]+=int(stats.get("removed_static",0))
                 observations["inference_frames"]+=1
-                if acfg.get('ball_local_recovery', True) or acfg.get('ball_model_roi_recovery',False):
+                if not fast_buffer and (acfg.get('ball_local_recovery', True) or acfg.get('ball_model_roi_recovery',False)):
                     extra=detector.recover(frame, tracker, dets)
                     observations["local_recovery_frames"]+=int(bool(extra));dets.extend(extra)
                 cached_dets=list(dets)
@@ -378,7 +385,10 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
             persons = last_persons
             if pose and f % acfg["pose_stride"] == 0 and (frame_cache is None or pose_unique!=frame_cache.unique_id):
                 tick = time.perf_counter()
-                persons = _add_court_feet(pose(frame, ball_detections=dets), H, view=view)
+                if fast_buffer and view=='side' and f%max(1,round(fps*2))>=acfg['pose_stride']:
+                    persons=_add_court_feet(pose.realtime_frame(frame,ball_detections=dets),H,view=view)
+                else:
+                    persons = _add_court_feet(pose(frame, ball_detections=dets), H, view=view)
                 if identity:
                     tracked=persons
                     persons=identity.update(frame,tracked,info['frame_time'])

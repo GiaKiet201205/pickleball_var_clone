@@ -442,7 +442,10 @@ def _run_analysis(
                 full_court_geometry_experimental=True,batch_use_pose=True)
         if buffered:
             cfg['analyze']['side_court_scope']='full'
-            cfg['analyze']['buffered_court_refine']=True
+            # Fast sequential mode retains the full V8.2 final pass; avoid
+            # repeating four tiles and a second ROI search on every frame.
+            cfg['analyze'].update(buffered_fast=True,buffered_court_refine=False,
+                ball_imgsz=1280,ball_tile_imgsz=640,pose_imgsz=640,pose_stride=10)
             # Avoid whole-video background prepasses before first frame.
             cfg['analyze']['ball_background_filter']=False
             cfg['analyze'].setdefault('player',{})['background_recovery']=False
@@ -471,7 +474,7 @@ def _run_analysis(
             progress = 5 + int(90 * frame / total) if total else 5
             _update_job(
                 job_id,
-                stage="Live VAR · xử lý tuần tự từng khung" if buffered else "Đang nhận diện sân và bóng (toàn bộ video)",
+                stage="Sequential VAR · xử lý trước video" if buffered else "Đang nhận diện sân và bóng (toàn bộ video)",
                 progress=min(progress, 95),
                 processed_frames=frame+1 if buffered else frame,
                 total_frames=total,

@@ -240,6 +240,51 @@ class BallDetector:
         self._frame_sizes=[(px+x,py+y,r) for px,py,r in getattr(self,'_last_sizes',[])]
         return self._filter_static(frame,points)
 
+    def buffered_frame(self,frame,tracker,force_full=False,corners=None):
+        """ROI first, periodic global reacquisition, at most two YOLO calls.
+        Keep raw candidates in original source pixels for V8.2 final review.
+        """
+        import numpy as np
+        h,w=frame.shape[:2]
+        local=[];sizes=[];full=[];extra=[];used_local=False
+        if not force_full and tracker.kf is not None and tracker.missed<=2:
+            velocity=np.asarray(tracker.kf.s[2:])*getattr(tracker,'current_dt',1.)
+            centre=np.asarray(tracker.kf.s[:2])+velocity
+            radius=min(240.,max(76.,66.+1.7*np.linalg.norm(velocity)))
+            lo=np.maximum(0,np.floor(centre-radius).astype(int))
+            hi=np.minimum([w,h],np.ceil(centre+radius).astype(int))
+            if np.all(hi-lo>=24):
+                used_local=True
+                far=corners is not None and centre[1]<float(np.mean(np.asarray(corners)[:,1]))
+                local=[(float(x+lo[0]),float(y+lo[1]),c) for x,y,c in self._predict(frame[lo[1]:hi[1],lo[0]:hi[0]],640 if far else 512)]
+                sizes=[(x+lo[0],y+lo[1],r) for x,y,r in self._last_sizes]
+                gate=max(20.,min(radius,tracker.gate_px+np.linalg.norm(velocity)))
+                supported=sorted((p for p in self._filter_static(frame,local) if p[2]>=max(.15,self.conf) and np.linalg.norm(np.asarray(p[:2])-centre)<=gate),key=lambda p:p[2],reverse=True)
+                if supported and (len(supported)==1 or supported[0][2]-supported[1][2]>=.12):
+                    self._frame_sizes=sizes
+                    self.live_ball_path='measured_crop'
+                    self.last_detection_stats=dict(full_candidates=0,tile_candidates=0,tiled=False,raw_candidates=len(local),filtered_candidates=len(supported),removed_static=0)
+                    return supported
+        full=self._predict(frame,self.imgsz)
+        sizes.extend(self._last_sizes)
+        # On weak global frames, spend the remaining one pass searching an
+        # overlapping high-detail tile. Include the far side twice as often.
+        if not used_local and self.tiles_enabled and max((p[2] for p in full),default=0.)<self.tile_trigger_conf:
+            tw=min(w,max(32,round(w*(.5+self.tile_overlap/2))))
+            th=min(h,max(32,round(h*(.5+self.tile_overlap/2))))
+            if tw<w or th<h:
+                order=((0,0),(w-tw,0),(0,h-th),(w-tw,0),(0,0),(w-tw,h-th))
+                step=getattr(self,'_buffered_tile_step',0);self._buffered_tile_step=step+1
+                x,y=order[step%len(order)]
+                extra=[(float(px+x),float(py+y),c) for px,py,c in self._predict(frame[y:y+th,x:x+tw],self.tile_imgsz)]
+                sizes.extend((px+x,py+y,r) for px,py,r in self._last_sizes)
+        self._frame_sizes=sizes
+        raw=self._deduplicate(local+full+extra)
+        points=self._filter_static(frame,raw)
+        self.live_ball_path='full_frame'
+        self.last_detection_stats=dict(full_candidates=len(full),tile_candidates=len(extra),tiled=bool(extra),raw_candidates=len(raw),filtered_candidates=len(points),removed_static=len(raw)-len(points))
+        return points
+
     def realtime_frame(self, frame, tracker, force_full=False):
         """Bound live search to at most two model calls; keep original pixel coordinates."""
         import numpy as np

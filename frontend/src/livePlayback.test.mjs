@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {LivePlayback,visibleEvent} from './livePlayback.mjs';
+import {LivePlayback,visibleEvent,continuousStartLead} from './livePlayback.mjs';
 class Video {
  constructor(){this.paused=true;this.currentTime=0;this.listeners=new Map();}
  addEventListener(n,f){this.listeners.set(n,f);} removeEventListener(n){this.listeners.delete(n);}
@@ -71,4 +71,19 @@ test('sequential files use a short ready buffer and never play before it',()=>{
  v.currentTime=.56;c.tick();assert.equal(v.paused,true);
  c.update(1.2,true);assert.equal(v.paused,false);
  c.destroy();
+});
+
+test('continuous upload estimates lead for finite video, with ten seconds minimum',()=>{
+ assert.equal(continuousStartLead(180,1.2),10);
+ assert.ok(continuousStartLead(180,.16)>160);
+ assert.equal(continuousStartLead(4,1),4);
+ assert.equal(continuousStartLead(180,0),180);
+});
+test('continuous mode does not pause or seek after initial buffering',()=>{
+ const v=new Video(),c=new LivePlayback(v,()=>{},{initialBuffer:10,continuous:true});
+ c.requestPlay();c.update(9.9,true);assert.equal(v.paused,true);
+ c.update(10,true);assert.equal(v.paused,false);
+ v.currentTime=10.5;c.tick();assert.equal(v.paused,false);assert.equal(v.currentTime,10.5);
+ assert.equal(c.underflow,true);c.update(12,true);assert.equal(c.underflow,false);
+ v.pause();c.update(20,true);assert.equal(v.paused,true);c.destroy();
 });

@@ -1,9 +1,17 @@
+export function continuousStartLead(duration,rate,minimum=10){
+  if(!Number.isFinite(duration) || duration<=0)return minimum;
+  if(!Number.isFinite(rate) || rate<=0)return duration;
+  const conservative=Math.max(0,Math.min(1,rate*.90));
+  return Math.min(duration,Math.max(minimum,duration*(1-conservative)+minimum));
+}
+
 // Follow the event watermark, never render a future ball or run ahead of AI.
 export class LivePlayback {
-  constructor(video,onBuffer=()=>{},{initialBuffer=.15,resumeBuffer=.15}={}) {
+  constructor(video,onBuffer=()=>{},{initialBuffer=.15,resumeBuffer=.15,continuous=false}={}) {
     this.video=video;this.onBuffer=onBuffer;this.ready=0;this.processing=true;
     this.wantsPlay=!video.paused;this.buffering=false;this.internalPause=false;
     this.initialBuffer=initialBuffer;this.resumeBuffer=resumeBuffer;this.started=false;
+    this.continuous=continuous;this.underflow=false;
     this.play=()=>{this.wantsPlay=true;this.tick();};
     this.pause=()=>{if(!this.internalPause){this.wantsPlay=false;this.setBuffer(false);}this.internalPause=false;};
     this.seek=()=>this.tick();
@@ -21,12 +29,19 @@ export class LivePlayback {
       if(resume && v.paused)v.play()?.catch(()=>{this.wantsPlay=false;});
       return;
     }
+    if(this.continuous && this.started){
+      // Do not stutter or rewind the video if hardware slows unexpectedly.
+      // Missing overlay data must not be presented as a current measurement.
+      this.underflow=v.currentTime>this.ready+.04;
+      this.setBuffer(false);
+      return;
+    }
     if(v.currentTime>this.ready+.025) {
       // Clamp only while AI is running. VAR and finished-video seeking remain free.
       v.currentTime=Math.max(0,this.ready-.04);
     }
     const available=this.ready-v.currentTime;
-    const waitingForStart=!this.started && available<this.initialBuffer;
+    const waitingForStart=!this.started && available+1e-5<this.initialBuffer;
     if(this.wantsPlay && (waitingForStart || available<=.06)) {
       this.setBuffer(true);
       if(!v.paused){this.internalPause=true;v.pause();}
