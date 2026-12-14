@@ -71,7 +71,7 @@ class FrameStreamAnalyzer:
         self.intervals=deque(maxlen=20);self.sample_fps=30.;self.started=time.perf_counter();self.frames_seen=0
         self.max_seen_time=-1.;self.review_until=-1.;self.primary=None;self.near=None;self.previous_small=None
         self.ball_candidate_frames=0;self.ball_measured_frames=0;self.ball_candidate_count=0;self.court_rejected_frames=0
-        self.live_engine=None;self.engine_fps=None;self.engine_base=None;self.engine_segment=0;self.engine_clock={};self.engine_events=[];self.last_global_wall=None;self.last_global_source=None;self.global_passes=0;self.roi_passes=0;self.search_passes=0
+        self.live_engine=None;self.engine_fps=None;self.engine_base=None;self.engine_segment=0;self.engine_clock={};self.engine_events=[];self.last_global_wall=None;self.last_global_source=None;self.last_global_sample=None;self.global_passes=0;self.roi_passes=0;self.search_passes=0
         self.static_court=None;self.static_check_t=None;self.static_reference=None;self.cached_people=[];self.scene_corners=None
 
     def _configure(self,camera):
@@ -101,7 +101,7 @@ class FrameStreamAnalyzer:
 
     def _reset_live_engine(self):
         self.live_engine=None;self.engine_fps=None;self.engine_base=None;self.engine_segment+=1;self.engine_clock.clear();self.engine_events=[]
-        self.last_global_wall=None;self.last_global_source=None
+        self.last_global_wall=None;self.last_global_source=None;self.last_global_sample=None
         self.static_court=None;self.static_check_t=None;self.static_reference=None;self.cached_people=[];self.scene_corners=None
 
     def _reset_temporal(self):
@@ -187,7 +187,7 @@ class FrameStreamAnalyzer:
                     self.primary.last_check=-10**9
                     if check.get('verified') or check.get('reason')=='camera_moved_too_far':
                         self.near.reset_geometry();self.primary.reference=None
-                
+
         accepted=self.camera is not None
         if self.primary is not None and self.static_court is not None:
             self.primary.changed=False;self.primary.accepted=True;self.primary.reason='static_camera_hold';self.primary.last_good=f;self.primary.previous=small
@@ -257,10 +257,10 @@ class FrameStreamAnalyzer:
                 polygon=snapshot.get('corners') if snapshot else self.static_court.get('corners') if self.static_court else None
                 base=_court_weight_fn(polygon);self.live_engine.cw=(lambda x,y:1. if base(x,y)>=1. else .10) if polygon is not None else base
                 now=time.perf_counter();interval=float(acfg.get('live_full_ball_interval_s',.25))
-                global_due=self.last_global_wall is None or (now-self.last_global_wall>=interval and t-self.last_global_source>=interval)
+                global_due=self.last_global_wall is None or (now-self.last_global_wall>=interval and t-self.last_global_source>=interval and f-self.last_global_sample>=3)
                 if scheduled:
                     dets=detector.scheduled_live_frame(frame,self.live_engine,global_due=global_due,corners=polygon,roi_imgsz=int(acfg.get('live_roi_imgsz',512)),frame_gap=engine_gap)
-                    if global_due:self.last_global_wall=now;self.last_global_source=t;self.global_passes+=1
+                    if global_due:self.last_global_wall=now;self.last_global_source=t;self.last_global_sample=f;self.global_passes+=1
                     elif detector.live_ball_path=='search_tile':self.search_passes+=1
                     else:self.roi_passes+=1
                 else:dets=detector(frame)
@@ -293,7 +293,8 @@ class FrameStreamAnalyzer:
                 for event in self.live_engine.events:
                     if event['frame_exact']<keys[0] or event['frame_exact']>keys[-1]:continue
                     mapped=float(np.interp(event['frame_exact'],keys,[self.engine_clock[k] for k in keys]))
-                    self.engine_events.append(dict(event,frame_exact=mapped,frame=round(mapped),engine_status=event['status']))
+                    event_time=float(np.interp(mapped,sorted(self.clock),[self.clock[k]['time'] for k in sorted(self.clock)]))
+                    self.engine_events.append(dict(event,frame_exact=mapped,frame=round(mapped),t=event_time,engine_status=event['status']))
                 if point:point=dict(point,seg=self.engine_segment*100000+point['seg'])
             else:point=self.tracker.update(t*self.tracking_fps,dets,dt=self.tracker.current_dt)
             self.ball_measured_frames+=int(bool(point and point.get('state')=='det'))
@@ -331,7 +332,7 @@ class FrameStreamAnalyzer:
                 pose.prepare_frame(frame);pose._ball_detections=dets
                 persons=pose.track(frame,[])
                 if self.identity:persons=self.identity.update(frame,persons,t)
-            if persons and (not multi or fresh_people):self.people[f]=persons
+            if persons:self.people[f]=persons
             current_labels=({p['id']:f"P{p['id']}" for p in persons} if self.identity else self.label_assigner(self.people,frame.shape,self.mode,self.labels,{p['id'] for p in persons}))
             self.labels.update(current_labels)
             for p in persons:
