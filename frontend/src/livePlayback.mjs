@@ -1,14 +1,16 @@
 // Follow the event watermark, never render a future ball or run ahead of AI.
 export class LivePlayback {
-  constructor(video,onBuffer=()=>{}) {
+  constructor(video,onBuffer=()=>{},{initialBuffer=.15,resumeBuffer=.15}={}) {
     this.video=video;this.onBuffer=onBuffer;this.ready=0;this.processing=true;
     this.wantsPlay=!video.paused;this.buffering=false;this.internalPause=false;
+    this.initialBuffer=initialBuffer;this.resumeBuffer=resumeBuffer;this.started=false;
     this.play=()=>{this.wantsPlay=true;this.tick();};
     this.pause=()=>{if(!this.internalPause){this.wantsPlay=false;this.setBuffer(false);}this.internalPause=false;};
     this.seek=()=>this.tick();
     video.addEventListener('play',this.play);video.addEventListener('pause',this.pause);
     video.addEventListener('timeupdate',this.seek);video.addEventListener('seeking',this.seek);
   }
+  requestPlay(){this.wantsPlay=true;this.tick();}
   setBuffer(value) {if(this.buffering!==value){this.buffering=value;this.onBuffer(value);}}
   update(ready,processing) {this.ready=Math.max(0,Number.isFinite(ready)?ready:0);this.processing=processing;this.tick();}
   tick() {
@@ -21,13 +23,15 @@ export class LivePlayback {
       // Clamp only while AI is running. VAR and finished-video seeking remain free.
       v.currentTime=Math.max(0,this.ready-.04);
     }
-    if(this.wantsPlay && v.currentTime>=this.ready-.04) {
+    const available=this.ready-v.currentTime;
+    const waitingForStart=!this.started && available<this.initialBuffer;
+    if(this.wantsPlay && (waitingForStart || available<=.04)) {
       this.setBuffer(true);
       if(!v.paused){this.internalPause=true;v.pause();}
-    } else if(this.buffering && this.wantsPlay && this.ready-v.currentTime>=.15) {
-      this.setBuffer(false);
-      v.play()?.catch(()=>{this.wantsPlay=false;});
-    }
+    } else if(this.wantsPlay && (this.buffering || v.paused) && available>=(this.started?this.resumeBuffer:this.initialBuffer)) {
+      this.started=true;this.setBuffer(false);
+      if(v.paused)v.play()?.catch(()=>{this.wantsPlay=false;});
+    } else if(this.wantsPlay && !v.paused) {this.started=true;}
   }
   destroy() {
     this.video.removeEventListener('play',this.play);this.video.removeEventListener('pause',this.pause);
