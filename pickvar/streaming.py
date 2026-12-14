@@ -222,10 +222,11 @@ class FrameStreamAnalyzer:
                 if point.get('state')=='det' and callable(getattr(type(detector),'radius_at',None)):
                     point['radius_px']=detector.radius_at([point['x'],point['y']])
                 point['f']=f;point['t']=t
-                if not sparse and not cut:
-                    self.raw.extend(anchored_pixel_samples(header.get('ball_pixels'),self.raw[-1] if self.raw else None,point))
-                self.raw.append(point)
-            if self.cfg['analyze'].get('verify_ground_contacts',True):
+                if accepted:
+                    if not sparse and not cut and not (self.primary and self.primary.changed):
+                        self.raw.extend(anchored_pixel_samples(header.get('ball_pixels'),self.raw[-1] if self.raw else None,point))
+                    self.raw.append(point)
+            if accepted and self.cfg['analyze'].get('verify_ground_contacts',True):
                 from .ground_contact import ball_shadow,ball_blur_axis
                 self.motion_samples[f]=ball_blur_axis(frame,[point['x'],point['y']]) if point and point.get('state')=='det' else None
                 self.visual_samples[f]=ball_shadow(frame,[point['x'],point['y']]) if point and point.get('state')=='det' else None
