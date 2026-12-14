@@ -96,7 +96,7 @@ export function ballTrail(annotations, time, duration = .28) {
   while(low<high){const mid=(low+high)>>>1;if(annotations[mid].time<=time+1e-5)low=mid+1;else high=mid;}
   let index=low-1;
   const latest=annotations[index];
-  if(latest?.primary_view?.accepted===false)return [];
+  if(latest?.primary_view?.accepted===false && !latest.ball_independent)return [];
   const streaming=latest?.transport==='frames';
   if(streaming){
     duration=Math.max(duration,.35);
