@@ -393,7 +393,7 @@ function App() {
           client_skipped_frames:data.client_skipped_frames,latency_ms:data.round_trip_ms}));
       }});
     streamClient.current=client;
-    if(file && !cameraStream){client.connect();mainVideoRef.current?.play().catch(()=>{});}
+    if(file || cameraStream){client.connect();mainVideoRef.current?.play().catch(()=>{});}
     return ()=>{active=false;client.close();if(streamClient.current===client)streamClient.current=null;};
   },[previewUrl,cameraStream,camera,mode,sessionVersion,useFrameStream,file]);
 
@@ -490,10 +490,10 @@ function App() {
       mainVideoRef.current?.pause();streamClient.current?.close();chooseFile(null);setCameraStream(stream);
     } catch(error){setError(error.message);}
   }
-  function startNewSession(offline=false) {
+  function startNewSession(offline=false,keepPosition=false) {
     const video=mainVideoRef.current;
     video?.pause();streamClient.current?.close();
-    if(file && video && video.readyState>=1)video.currentTime=0;
+    if(!keepPosition && file && video && video.readyState>=1)video.currentTime=0;
     setJob(null);setError('');setOfflineAnalysis(offline===true);setSessionVersion(v=>v+1);
   }
 
@@ -532,7 +532,7 @@ function App() {
         <div>
           <div className="eyebrow"><span>•</span> COURTSIDE ANALYTICS</div>
           <h1>Nhận diện sân và bóng chạm đất</h1>
-          <p>Chọn video để phát liên tục và phân tích sân, bóng chạm đất trực tiếp.</p>
+          <p>Chọn video để phát liên tục. Hiệu chuẩn sân trước trận, khóa đường biên rồi phân tích bóng chạm đất.</p>
         </div>
         <div className="privacy-note"><span className="privacy-icon">⌂</span><span>Video được xử lý<br /><b>trên máy chủ của bạn</b></span></div>
       </section>
@@ -548,7 +548,7 @@ function App() {
           <button type="button" className={mode === "singles" ? "selected" : ""} onClick={() => setMode("singles")} disabled={isWatching}>Đơn</button>
           <button type="button" className={mode === "doubles" ? "selected" : ""} onClick={() => setMode("doubles")} disabled={isWatching}>Đôi</button>
         </div>
-        <div className="toolbar-note">Live VAR không đệm 10 giây. AI ưu tiên khung hiện tại; vòng xanh là vị trí bóng đo được.</div>
+        <div className="toolbar-note">Video phát liên tục; chuẩn bị sân trước trận rồi khóa cố định để ưu tiên nhận diện bóng.</div>
       </section>
 
       {error && <div className="error-banner" role="alert">{error}</div>}
@@ -585,7 +585,7 @@ function App() {
 
                 />
                 <div className="processing-chip"><span className={isProcessing || job?.state==='watching' ? 'spinner' : ''} />
-                  {!useFrameStream ? (job?.state==='completed' ? 'Đã phân tích · 100%' : job?.state==='failed' ? 'Phân tích thất bại' : `${job?.stage || 'Đang chuẩn bị'} · ${job?.progress || 0}%`) : job?.connection==='error' ? 'AI mất kết nối · video vẫn phát' : job?.connection==='connecting' ? 'Đang kết nối AI…' : job?.state==='ended' ? 'Đã phát hết video' : job?.state==='watching' ? 'Nhận diện khung đang phát' : 'Bấm phát để nhận diện'}
+                  {!useFrameStream ? (job?.state==='completed' ? 'Đã phân tích · 100%' : job?.state==='failed' ? 'Phân tích thất bại' : `${job?.stage || 'Đang chuẩn bị'} · ${job?.progress || 0}%`) : job?.connection==='error' ? 'AI mất kết nối · video vẫn phát' : job?.connection==='connecting' ? 'Đang kết nối AI…' : job?.state==='ended' ? 'Đã phát hết video' : job?.state==='watching' ? (nearCourtStatus?.stability==='calibrating' ? `Hiệu chuẩn sân · ${Math.floor(nearCourtStatus.elapsed_s || 0)}/${nearCourtStatus.warmup_s}s` : nearCourtStatus?.locked ? 'Đã khóa sân · phân tích bóng' : 'Nhận diện khung đang phát') : 'Bấm phát để nhận diện'}
                 </div>
               </div>
             ) : (
@@ -652,6 +652,9 @@ function App() {
               <span className="map-badge">{binaryUpload ? 'TOÀN SÂN · ƯỚC LƯỢNG' : (nearCourtStatus?.scope || (effectiveCamera==='top' ? 'full' : 'near'))==='full' ? 'TOÀN SÂN' : 'NỬA SÂN GẦN'}</span>
             </div>
             <p className="near-court-status">{nearCourtStatus?.message || "Kết quả xuất hiện từ các khung đang phát."}</p>
+            {useFrameStream && nearCourtStatus?.stability==='calibrating' && <p className="near-court-status">Giữ camera cố định, để các vạch sân nhìn rõ. Chưa đưa ra IN/OUT trước khi khóa sân.</p>}
+            {useFrameStream && nearCourtStatus?.locked && <p className="near-court-status">Hình học sân được giữ nguyên. Nếu đổi góc camera, hãy hiệu chuẩn lại.</p>}
+            {useFrameStream && <button type="button" className="text-button" onClick={()=>startNewSession(false,true)}>Hiệu chuẩn lại sân</button>}
             {!binaryUpload && effectiveCamera==='side' && nearCourtStatus?.scope!=='full' && <p className="near-court-status">Vùng xét: từ lưới đến đường cuối sân gần camera, gồm kitchen.</p>}
             {nearCalls.length ? <div className="near-call-list">{nearCalls.map((event,index) => (
               <button type="button" className="near-call-event" key={`${event.frame}-${index}`} onClick={()=>openLandingReview(event.ground_time ?? event.t)}>
