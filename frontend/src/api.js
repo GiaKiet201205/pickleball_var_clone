@@ -12,12 +12,13 @@ async function readResponse(response) {
   return data;
 }
 
-export async function startAnalysis(video, camera, mode, signal, clientId, clientSequence) {
+export async function startAnalysis(video, camera, mode, signal, clientId, clientSequence, buffered = false) {
   const health=await getHealth(signal);
   if(health.analysis_queue_protocol!==1)throw new Error('Backend đang chạy bản cũ, chưa hỗ trợ hủy tác vụ khi đổi video. Hãy khởi động lại backend rồi phân tích lại.');
   const body = new FormData();
   body.append("video", video);
   const params=new URLSearchParams({camera,mode});
+  if(buffered)params.set('buffered','true');
   if(clientId){params.set('client_id',clientId);params.set('client_sequence',String(clientSequence));}
   const response = await fetch(`${API_BASE}/api/analyze?${params}`, {
     method: "POST",
