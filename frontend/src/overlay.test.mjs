@@ -269,3 +269,14 @@ test('verified buffered results never promote review markers or trajectory exits
  const exit={...good,result_kind:'trajectory_landing_estimate',t:4};
  assert.deepEqual(resultLandingCalls({meta:{verified_buffered_calls:true},landing_estimates:[good,bad,exit],contact_markers:[{type:'bounce',t:1}]}),[good]);
 });
+
+test('one missed player sample is bridged only by the same measured track',async()=>{
+ const {peopleAnnotationAt}=await import('./overlay.mjs');
+ const p={id:'P1',track_id:8,state:'det',bbox:[0,0,20,40]};
+ const a={time:0,frame:0,fps:30,buffered_file:true,scene_id:1,player_sample:true,players:[p]};
+ const missing={...a,time:.15,frame:5,players:[]};
+ const b={...a,time:.3,frame:9,players:[{...p,bbox:[30,0,50,40]}]};
+ assert.deepEqual(peopleAnnotationAt([a,missing,b],.15).players[0].bbox,[15,0,35,40]);
+ assert.deepEqual(peopleAnnotationAt([a,missing],.15).players,[]);
+ assert.deepEqual(peopleAnnotationAt([a,missing,{...b,players:[{...p,track_id:9}]}],.15).players,[]);
+});

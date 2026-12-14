@@ -310,12 +310,17 @@ def verified_buffered_boundary(item,reason,uncertainty,radius,close_band):
         return None,'invalid_projection'
     if item.get('ground_contact')=='estimated':
         fit=item.get('measured_fit') or item
-        support=fit.get('support_frames',[])
+        support=fit.get('support_frames') or []
         at=float(item.get('frame_exact',item.get('frame',-1)))
+        try:
+            residual=float(fit.get('fit_residual_px',float('inf')))
+            mismatch=float(fit.get('leg_mismatch_px',float('inf')))
+        except (TypeError,ValueError):
+            return None,'insufficient_measured_contact'
         # A real measured approach and departure, not two extrapolated points.
         if (len(set(support))<6 or sum(f<at for f in set(support))<2 or sum(f>at for f in set(support))<2
-                or float(fit.get('fit_residual_px',float('inf')))>4.
-                or float(fit.get('leg_mismatch_px',float('inf')))>4.):
+                or not np.isfinite(residual) or not np.isfinite(mismatch)
+                or residual>4. or mismatch>4.):
             return None,'insufficient_measured_contact'
     if distance+radius>margin:
         return 'IN',None

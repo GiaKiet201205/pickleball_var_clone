@@ -225,25 +225,31 @@ export function courtAnnotationAt(annotations,time) {
 export function bufferedPeopleAt(annotations,time,index){
   const current=annotations[index];if(!current || current.primary_view?.accepted===false)return null;
   const same=a=>a && a.scene_id===current.scene_id && a.primary_view?.accepted!==false;
-  let a=null,b=null;
-  for(let i=index;i>=0 && time-annotations[i].time<=.35;i--){
-    if(!same(annotations[i]))break;
-    if(annotations[i].player_sample){a=annotations[i];break;}
-  }
-  for(let i=index+1;i<annotations.length && annotations[i].time-time<=.35;i++){
-    if(!same(annotations[i]))break;
-    if(annotations[i].player_sample){b=annotations[i];break;}
-  }
-  if(!a)return {...current,players:[]};
   const valid=p=>p.state!=='pred' || p.image_supported===true;
-  const players=[];
-  for(const p of a.players || []){
-    if(!valid(p))continue;
-    const q=b?.players?.find(other=>other.id===p.id && other.track_id===p.track_id && valid(other));
-    if(q && b.time>a.time && b.time-a.time<=.35){
-      const fraction=Math.max(0,Math.min(1,(time-a.time)/(b.time-a.time)));
-      players.push({...p,bbox:p.bbox.map((x,i)=>x+(q.bbox[i]-x)*fraction)});
-    } else if(time-a.time<=.19)players.push(p);
+  const before=[],after=[];
+  for(let i=index;i>=0 && time-annotations[i].time<=.4;i--){
+    if(!same(annotations[i]))break;
+    if(annotations[i].player_sample)before.push(annotations[i]);
+  }
+  for(let i=index+1;i<annotations.length && annotations[i].time-time<=.4;i++){
+    if(!same(annotations[i]))break;
+    if(annotations[i].player_sample)after.push(annotations[i]);
+  }
+  const last=before[0],players=[],seen=new Set();
+  for(const a of before){
+    for(const p of a.players || []){
+      if(seen.has(p.id))continue;
+      seen.add(p.id);
+      if(!valid(p))continue;
+      // A missing sample can be bridged by real observations of the SAME
+      // track. Never bridge an identity change or a camera cut.
+      const next=after.find(s=>(s.players || []).some(q=>q.id===p.id));
+      const q=next?.players?.find(other=>other.id===p.id && other.track_id===p.track_id && valid(other));
+      if(q && next.time>a.time && next.time-a.time<=.4){
+        const fraction=Math.max(0,Math.min(1,(time-a.time)/(next.time-a.time)));
+        players.push({...p,bbox:p.bbox.map((x,i)=>x+(q.bbox[i]-x)*fraction)});
+      } else if(a===last && time-a.time<=.19)players.push(p);
+    }
   }
   return {...current,players};
 }

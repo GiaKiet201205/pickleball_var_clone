@@ -228,6 +228,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     if near is not None and near.stabilize and primary is not None:
         near.interval=primary.interval
     last_full_court=-10**9
+    last_person_recovery=-10**9
     try:
         while f < n:
             check()
@@ -428,7 +429,14 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 tick = time.perf_counter()
                 info['player_sample']=True
                 if fast_buffer and view=='side':
-                    persons=_add_court_feet(pose.stream_frame(frame,ball_detections=dets),H,view=view)
+                    target=getattr(pose,'player_count',4)
+                    missing=sum(p.get('state','det')=='det' for p in last_persons)<target
+                    recover=bool((primary and primary.changed) or (missing and f-last_person_recovery>=max(1,round(fps*.35))))
+                    if recover:
+                        persons=_add_court_feet(pose.stream_frame(frame,ball_detections=dets),H,view=view)
+                        last_person_recovery=f
+                    else:
+                        persons=_add_court_feet(pose.realtime_frame(frame,ball_detections=dets),H,view=view)
                 else:
                     persons = _add_court_feet(pose(frame, ball_detections=dets), H, view=view)
                 if identity:
