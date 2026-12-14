@@ -186,7 +186,7 @@ class FrameStreamAnalyzer:
                     self.static_court=None;self.static_reference=None
                     self.primary.last_check=-10**9
                     if check.get('verified') or check.get('reason')=='camera_moved_too_far':
-                        self.near.reset_geometry();self.primary.reference=None
+                        self.near.reset_geometry();self.primary.reference=None;self._reset_live_engine();cut=True
 
         accepted=self.camera is not None
         if self.primary is not None and self.static_court is not None:
@@ -247,7 +247,7 @@ class FrameStreamAnalyzer:
                     # Source-frame clock stays fixed for the session. Keep the
                     # integer frame indices required by the supplied fitter.
                     self.engine_fps=max(1.,source_fps);self.engine_base=t
-                    self.live_engine=LiveBallEngine(LiveBallConfig(fps=self.engine_fps,width=frame.shape[1],min_conf=.05,init_conf=.10),court_poly=snapshot.get('corners') if snapshot else None)
+                    self.live_engine=LiveBallEngine(LiveBallConfig(fps=self.engine_fps,width=frame.shape[1],min_conf=float(acfg.get('ball_conf',.05)),init_conf=float(acfg.get('ball_conf',.05))),court_poly=snapshot.get('corners') if snapshot else None)
                 engine_f=max(0,round((t-self.engine_base)*self.engine_fps))
                 if self.live_engine.last_f is not None:engine_f=max(engine_f,self.live_engine.last_f+1)
                 engine_gap=engine_f-self.live_engine.last_f if self.live_engine.last_f is not None else 1
@@ -314,7 +314,7 @@ class FrameStreamAnalyzer:
             if hasattr(pose,'tracker'):
                 pose.tracker.max_missed=max(2,round(self.cfg['analyze']['player'].get('max_missed',30)*self.sample_fps/source_fps))
                 pose.tracker.prefer_observed_slots=True
-            fresh_people=accepted and (force_models or self.last_people_t is None or t-self.last_people_t>=float(self.cfg['analyze'].get('stream_pose_interval_s',.20)))
+            fresh_people=accepted and (not multi or snapshot is not None) and (force_models or self.last_people_t is None or t-self.last_people_t>=float(self.cfg['analyze'].get('stream_pose_interval_s',.20)))
             if fresh_people:
                 full_people=force_models or self.last_people_full_t is None or t-self.last_people_full_t>=1.2
                 if (multi or realtime and not full_people) and self.view=='side' and callable(getattr(type(pose),'realtime_frame',None)):
