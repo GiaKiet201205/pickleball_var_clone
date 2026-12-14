@@ -981,8 +981,15 @@ async def live_frames(websocket: WebSocket):
         cfg=load_config()
         # Uploaded match videos keep the full-court scope of offline review.
         # Physical camera sessions retain the configured live scope.
-        if init.get('source')=='file':
-            cfg['analyze']['side_court_scope']='full'
+        # Fast live profile only. The offline V8.2 job keeps its original sizes.
+        acfg=cfg['analyze']
+        acfg.update(side_court_scope='full',stream_realtime=True,
+                    ball_imgsz=int(acfg.get('live_ball_imgsz',1280)),
+                    ball_tile_imgsz=int(acfg.get('live_ball_tile_imgsz',768)),
+                    pose_imgsz=int(acfg.get('live_pose_imgsz',640)),
+                    stream_pose_interval_s=float(acfg.get('live_pose_interval_s',.35)),
+                    stream_court_interval_s=float(acfg.get('live_court_interval_s',.5)),
+                    stream_full_ball_interval_s=float(acfg.get('live_full_ball_interval_s',.35)))
         session=FrameStreamAnalyzer(cfg,camera,mode,LiveEventSummary,labels)
         await websocket.send_json(dict(type='ready',transport='frames',id=uuid.uuid4().hex))
         while True:
