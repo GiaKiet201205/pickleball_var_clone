@@ -490,10 +490,10 @@ function App() {
       mainVideoRef.current?.pause();streamClient.current?.close();chooseFile(null);setCameraStream(stream);
     } catch(error){setError(error.message);}
   }
-  function startNewSession(offline=false) {
+  function startNewSession(offline=false,keepPosition=false) {
     const video=mainVideoRef.current;
     video?.pause();streamClient.current?.close();
-    if(file && video && video.readyState>=1)video.currentTime=0;
+    if(!keepPosition && file && video && video.readyState>=1)video.currentTime=0;
     setJob(null);setError('');setOfflineAnalysis(offline===true);setSessionVersion(v=>v+1);
   }
 
@@ -654,7 +654,7 @@ function App() {
             <p className="near-court-status">{nearCourtStatus?.message || "Kết quả xuất hiện từ các khung đang phát."}</p>
             {useFrameStream && nearCourtStatus?.stability==='calibrating' && <p className="near-court-status">Giữ camera cố định, để các vạch sân nhìn rõ. Chưa đưa ra IN/OUT trước khi khóa sân.</p>}
             {useFrameStream && nearCourtStatus?.locked && <p className="near-court-status">Hình học sân được giữ nguyên. Nếu đổi góc camera, hãy hiệu chuẩn lại.</p>}
-            {useFrameStream && <button type="button" className="text-button" onClick={()=>startNewSession()}>Hiệu chuẩn lại sân</button>}
+            {useFrameStream && <button type="button" className="text-button" onClick={()=>startNewSession(false,true)}>Hiệu chuẩn lại sân</button>}
             {!binaryUpload && effectiveCamera==='side' && nearCourtStatus?.scope!=='full' && <p className="near-court-status">Vùng xét: từ lưới đến đường cuối sân gần camera, gồm kitchen.</p>}
             {nearCalls.length ? <div className="near-call-list">{nearCalls.map((event,index) => (
               <button type="button" className="near-call-event" key={`${event.frame}-${index}`} onClick={()=>openLandingReview(event.ground_time ?? event.t)}>
