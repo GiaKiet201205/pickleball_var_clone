@@ -191,6 +191,43 @@ class BallDetector:
         self.live_ball_path='full_frame'
         return self(frame)
 
+    def realtime_frame(self, frame, tracker, force_full=False):
+        """Bound live search to at most two model calls; keep original pixel coordinates."""
+        import numpy as np
+        h,w=frame.shape[:2]
+        tried_crop=False
+        if not force_full and tracker.kf is not None and tracker.missed<=2:
+            velocity=np.asarray(tracker.kf.s[2:])*getattr(tracker,'current_dt',1.)
+            centre=np.asarray(tracker.kf.s[:2])+velocity
+            radius=min(240.,max(80.,72.+1.5*np.linalg.norm(velocity)))
+            lo=np.maximum(0,np.floor(centre-radius).astype(int))
+            hi=np.minimum([w,h],np.ceil(centre+radius).astype(int))
+            if np.all(hi-lo>=24):
+                tried_crop=True
+                points=[(float(x+lo[0]),float(y+lo[1]),c) for x,y,c in self._predict(frame[lo[1]:hi[1],lo[0]:hi[0]],512)]
+                points=self._filter_static(frame,points)
+                sizes=[(x+lo[0],y+lo[1],r) for x,y,r in getattr(self,'_last_sizes',[])]
+                gate=max(20.,min(radius,tracker.gate_px+np.linalg.norm(velocity)))
+                strong=sorted((p for p in points if p[2]>=max(.30,self.conf) and np.linalg.norm(np.asarray(p[:2])-centre)<=gate),key=lambda p:p[2],reverse=True)
+                if strong and (len(strong)==1 or strong[0][2]-strong[1][2]>=.12):
+                    self._frame_sizes=sizes;self.live_ball_path='measured_crop';return strong
+        self.live_ball_path='full_frame'
+        full=self._predict(frame,self.imgsz)
+        self._frame_sizes=list(getattr(self,'_last_sizes',[]))
+        extra=[]
+        # A missed ball can be tiny at the far baseline. Rotate one tile per
+        # weak frame (upper half twice as often), never four extra GPU calls.
+        if not tried_crop and self.tiles_enabled and max((p[2] for p in full),default=0.)<self.tile_trigger_conf:
+            tw=min(w,max(32,round(w*(.5+self.tile_overlap/2))))
+            th=min(h,max(32,round(h*(.5+self.tile_overlap/2))))
+            if tw<w or th<h:
+                step=getattr(self,'_realtime_tile_step',0);self._realtime_tile_step=step+1
+                order=((0,0),(w-tw,0),(0,h-th),(w-tw,0),(0,0),(w-tw,h-th))
+                x,y=order[step%len(order)]
+                extra=[(float(px+x),float(py+y),c) for px,py,c in self._predict(frame[y:y+th,x:x+tw],self.tile_imgsz)]
+                self._frame_sizes.extend((px+x,py+y,r) for px,py,r in getattr(self,'_last_sizes',[]))
+        return self._filter_static(frame,self._deduplicate(full+extra))
+
     def recover(self, frame, tracker, detections):
         """Rescan a bounded local region only when the main pass loses the ball."""
         import numpy as np
@@ -557,6 +594,15 @@ class PoseTracker:
                 if coords[3]-coords[1]>=self.min_box_h:
                     people.append(dict(bbox=coords,conf=float(score),kpts=kpts))
         return people
+
+    def realtime_frame(self,frame,ball_detections=None):
+        """Single pose pass between periodic full player refreshes."""
+        self._ball_detections=ball_detections or []
+        self.tracker.skip_flow_when_observed=True
+        self.prepare_frame(frame)
+        people=self._nms(self._scene_filter(self._pose_people(frame)))
+        self.live_person_path='pose_light'
+        return self.track(frame,people)
 
     def stream_frame(self,frame,ball_detections=None):
         """Avoid a redundant Side person model only after pose finds all players.
