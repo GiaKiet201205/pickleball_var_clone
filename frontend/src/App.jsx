@@ -205,7 +205,7 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
 
 }
 
-function VideoWithOverlay({ source, annotations = [], mediaRef, controls = true, analysisPending = false, lineCalls = null, onCourtPoint, touchEvents=[], onMediaTime, mediaStream=null, onVideoFrame, onVideoPlay, onVideoPause, onVideoSeek, pixelTrailRef }) {
+function VideoWithOverlay({ source, annotations = [], mediaRef, controls = true, analysisPending = false, lineCalls = null, onCourtPoint, touchEvents=[], onMediaTime, mediaStream=null, onVideoFrame, onVideoPlay, onVideoPause, onVideoEnded, onVideoSeek, pixelTrailRef }) {
   const ownVideoRef = useRef(null);
   const videoRef = mediaRef || ownVideoRef;
   const canvasRef = useRef(null);
@@ -270,7 +270,7 @@ function VideoWithOverlay({ source, annotations = [], mediaRef, controls = true,
         else cancelAnimationFrame(frameId);
       }
     };
-  }, [source, mediaStream, videoRef]);
+  }, [source, mediaStream, videoRef, pixelTrailRef]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -282,7 +282,7 @@ function VideoWithOverlay({ source, annotations = [], mediaRef, controls = true,
 
   return (
     <>
-      <video ref={videoRef} src={mediaStream ? undefined : source || undefined} controls={controls && !analysisPending} muted playsInline preload="metadata" onPlay={event=>{if(analysisPending)event.currentTarget.pause();else onVideoPlay?.(event);}} onPause={onVideoPause} onSeeking={onVideoSeek} />
+      <video ref={videoRef} src={mediaStream ? undefined : source || undefined} controls={controls && !analysisPending} muted playsInline preload="metadata" onPlay={event=>{if(analysisPending)event.currentTarget.pause();else onVideoPlay?.(event);}} onPause={onVideoPause} onEnded={onVideoEnded} onSeeking={onVideoSeek} />
       <canvas className="video-overlay" ref={canvasRef} aria-label={onCourtPoint ? "Chọn điểm bóng chạm sàn" : "Nhận diện người và quỹ đạo"}
         style={onCourtPoint ? {pointerEvents:'auto',cursor:'crosshair',clipPath:'inset(0 0 40px 0)'} : undefined}
         onPointerDown={onCourtPoint ? (event) => {
@@ -307,6 +307,10 @@ function App() {
   const [jobId, setJobId] = useState(null);
   const [cameraStream,setCameraStream]=useState(null);
   const [sessionVersion,setSessionVersion]=useState(0);
+  // Uploaded files use the same frame transport as the live camera by default.
+  // The existing high-detail offline pipeline remains available explicitly.
+  const [offlineAnalysis,setOfflineAnalysis]=useState(false);
+  const useFrameStream=Boolean(cameraStream || (file && !offlineAnalysis));
   const streamClient=useRef(null);
   const pixelTrail=useRef(null);
   const committedEvents=useRef([]);
@@ -360,14 +364,18 @@ function App() {
   useEffect(()=>()=>{cameraStream?.getTracks().forEach(track=>track.stop());},[cameraStream]);
 
   useEffect(()=>{
-    if(!cameraStream)return undefined;
+    if(!useFrameStream || (!cameraStream && !previewUrl))return undefined;
     let active=true;
+    clockThrottle.current=0;
     committedEvents.current=[];eventArrivals.current=new Map();setLiveAnnotations([]);setLiveEvents([]);setMediaTime(0);setReviewRequest(null);setJobId(null);
     setJob({transport:'frames',state:'ready',mode});
     const client=new FrameStreamClient({url:frameSocketUrl(API_BASE),camera,mode,maxInFlight:2,ballObservations:t=>pixelTrail.current?.observations(t) || [],
       onStatus:status=>{if(!active)return;if(status.state==='error')setError(status.message);
         if(status.id)setJobId(status.id);
-        setJob(previous=>({...previous,transport:'frames',connection:status.state}));},
+        setJob(previous=>({...previous,transport:'frames',connection:status.state}));
+        if(status.state==='ready' && file && !cameraStream && mainVideoRef.current?.currentTime===0){
+          mainVideoRef.current.play().catch(()=>{});
+        }},
       onResult:data=>{
         if(!active || !data.annotation)return;
         pixelTrail.current?.seed(data.annotation);
@@ -376,18 +384,19 @@ function App() {
         committedEvents.current=merged.committed;
         setLiveEvents(merged.events);
         setLiveAnnotations(items=>upsertAnnotation(items,{...data.annotation,epoch:data.epoch}));
-        setJob(previous=>({...previous,transport:'frames',state:mainVideoRef.current?.paused ? 'paused' : 'watching',
+        setJob(previous=>({...previous,transport:'frames',state:mainVideoRef.current?.ended ? 'ended' : mainVideoRef.current?.paused ? 'paused' : 'watching',
           snapshot:data.snapshot,effective_camera:data.effective_camera,near_court_status:data.near_court_status,
           source_fps:data.source_fps,analysis_fps:data.received_fps || 1000/Math.max(1,data.frame_processing_ms),
           frame_processing_ms:data.frame_processing_ms,coverage_limited:data.coverage_limited,source_time:data.source_time,
           client_skipped_frames:data.client_skipped_frames}));
       }});
     streamClient.current=client;
+    if(file && !cameraStream)client.connect();
     return ()=>{active=false;client.close();if(streamClient.current===client)streamClient.current=null;};
-  },[previewUrl,cameraStream,camera,mode,sessionVersion]);
+  },[previewUrl,cameraStream,camera,mode,sessionVersion,useFrameStream,file]);
 
   useEffect(()=>{
-    if(!file || cameraStream)return;
+    if(!file || cameraStream || !offlineAnalysis)return;
     let active=true,timer,annotationsSince=0,eventsSince=0,committed=[],remoteJobId=null,terminal=false;
     const sequence=nextAnalysisSequence();
     const controller=new AbortController();
@@ -418,7 +427,7 @@ function App() {
       active=false;clearTimeout(timer);controller.abort();
       if(remoteJobId && !terminal)cancelAnalysis(remoteJobId).catch(()=>{});
     };
-  },[file,cameraStream,camera,mode,sessionVersion,clientId]);
+  },[file,cameraStream,camera,mode,sessionVersion,clientId,offlineAnalysis]);
 
   function exportResult() {
     if (!result) return;
@@ -446,6 +455,7 @@ function App() {
   function chooseFile(nextFile) {
     mainVideoRef.current?.pause();streamClient.current?.close();
     setReviewRequest(null);
+    setOfflineAnalysis(false);
     if (!nextFile) {
       setFile(null);
       setJob(null);
@@ -478,8 +488,11 @@ function App() {
       mainVideoRef.current?.pause();streamClient.current?.close();chooseFile(null);setCameraStream(stream);
     } catch(error){setError(error.message);}
   }
-  function startNewSession() {
-    mainVideoRef.current?.pause();streamClient.current?.close();setError('');setSessionVersion(v=>v+1);
+  function startNewSession(offline=false) {
+    const video=mainVideoRef.current;
+    video?.pause();streamClient.current?.close();
+    if(file && video && video.readyState>=1)video.currentTime=0;
+    setError('');setOfflineAnalysis(offline===true);setSessionVersion(v=>v+1);
   }
 
 
@@ -517,7 +530,7 @@ function App() {
         <div>
           <div className="eyebrow"><span>•</span> COURTSIDE ANALYTICS</div>
           <h1>Nhận diện sân và bóng chạm đất</h1>
-          <p>Chọn video, chờ AI phân tích đủ khung hình rồi phát lại cùng kết quả theo timestamp.</p>
+          <p>Chọn video để phát và nhận diện sân, bóng chạm đất trực tiếp theo từng khung hình.</p>
         </div>
         <div className="privacy-note"><span className="privacy-icon">⌂</span><span>Video được xử lý<br /><b>trên máy chủ của bạn</b></span></div>
       </section>
@@ -527,13 +540,13 @@ function App() {
           <span>Camera phân tích</span>
           <select value={camera} disabled><option value="side">Góc thường · Side</option></select>
         </label>
-        {(file || cameraStream) && <button type="button" className="text-button" disabled={isProcessing} onClick={startNewSession}>{cameraStream ? 'Bắt đầu phiên mới' : 'Phân tích lại'}</button>}
+        {(file || cameraStream) && <button type="button" className="text-button" disabled={isProcessing} onClick={()=>startNewSession()}>{cameraStream ? 'Bắt đầu phiên mới' : 'Phân tích lại'}</button>}
         <div className="mode-selector" role="group" aria-label="Chế độ thi đấu">
           <span>Chế độ</span>
           <button type="button" className={mode === "singles" ? "selected" : ""} onClick={() => setMode("singles")} disabled={isWatching}>Đơn</button>
           <button type="button" className={mode === "doubles" ? "selected" : ""} onClick={() => setMode("doubles")} disabled={isWatching}>Đôi</button>
         </div>
-        <div className="toolbar-note">Video tải lên được phân tích trước khi phát lại. Vòng xanh: đo được; vòng vàng nét đứt: ước tính.</div>
+        <div className="toolbar-note">Video tải lên được phân tích trong lúc phát. Vòng xanh: vị trí bóng đo được.</div>
       </section>
 
       {error && <div className="error-banner" role="alert">{error}</div>}
@@ -548,28 +561,29 @@ function App() {
           <article className="panel video-panel">
             <div className="panel-heading">
               <div><h2>Video trận đấu</h2><p>{file ? file.name : cameraStream ? "Camera trực tiếp" : "Chọn video rồi bấm phát"}</p></div>
-              {(file || cameraStream) && <span className="complete-tag"><i /> {cameraStream ? 'CAMERA TRỰC TIẾP' : job?.state==='completed' ? 'ĐÃ PHÂN TÍCH' : 'ĐANG PHÂN TÍCH'}</span>}
+              {(file || cameraStream) && <span className="complete-tag"><i /> {cameraStream ? 'CAMERA TRỰC TIẾP' : job?.state==='completed' ? 'ĐÃ PHÂN TÍCH' : job?.state==='ended' ? 'ĐÃ PHÁT XONG' : 'ĐANG PHÂN TÍCH'}</span>}
             </div>
             {file || cameraStream ? (
               <div className="video-frame">
                 <VideoWithOverlay
                   source={previewUrl}
                   mediaRef={mainVideoRef}
-                  pixelTrailRef={cameraStream ? pixelTrail : undefined}
-                  analysisPending={!!file && !cameraStream && job?.state!=='completed' && job?.state!=='failed'}
-                  annotations={cameraStream ? liveAnnotations : job?.state==='completed' ? result?.annotations || [] : []}
-                  lineCalls={cameraStream || job?.state==='completed' ? videoLandingCalls : []}
+                  pixelTrailRef={useFrameStream ? pixelTrail : undefined}
+                  analysisPending={!!file && offlineAnalysis && job?.state!=='completed' && job?.state!=='failed'}
+                  annotations={useFrameStream ? liveAnnotations : job?.state==='completed' ? result?.annotations || [] : []}
+                  lineCalls={useFrameStream || job?.state==='completed' ? videoLandingCalls : []}
                   touchEvents={result?.contact_markers || []}
                   mediaStream={cameraStream}
-                  onVideoFrame={cameraStream ? (video,metadata)=>streamClient.current?.submit(video,metadata) : undefined}
-                  onVideoPlay={cameraStream ? ()=>{streamClient.current?.connect();setJob(previous=>({...previous,state:'watching'}));} : undefined}
-                  onVideoPause={cameraStream ? ()=>setJob(previous=>previous ? {...previous,state:'paused'} : previous) : undefined}
-                  onVideoSeek={()=>streamClient.current?.seek()}
+                  onVideoFrame={useFrameStream ? (video,metadata)=>streamClient.current?.submit(video,metadata) : undefined}
+                  onVideoPlay={useFrameStream ? ()=>{streamClient.current?.connect();setJob(previous=>({...previous,state:'watching'}));} : undefined}
+                  onVideoPause={useFrameStream ? event=>{const state=event.currentTarget.ended ? 'ended' : 'paused';setJob(previous=>previous ? {...previous,state} : previous);} : undefined}
+                  onVideoEnded={useFrameStream ? ()=>setJob(previous=>previous ? {...previous,state:'ended'} : previous) : undefined}
+                  onVideoSeek={()=>{streamClient.current?.seek();pixelTrail.current?.reset();}}
                   onMediaTime={t=>{if(Math.abs(t-clockThrottle.current)>.08){clockThrottle.current=t;setMediaTime(t);}}}
 
                 />
                 <div className="processing-chip"><span className={isProcessing || job?.state==='watching' ? 'spinner' : ''} />
-                  {!cameraStream ? (job?.state==='completed' ? 'Đã phân tích · 100%' : job?.state==='failed' ? 'Phân tích thất bại' : `${job?.stage || 'Đang chuẩn bị'} · ${job?.progress || 0}%`) : job?.connection==='error' ? 'AI mất kết nối · video vẫn phát' : job?.connection==='connecting' ? 'Đang kết nối AI…' : job?.state==='watching' ? 'Nhận diện khung đang phát' : 'Bấm phát để nhận diện'}
+                  {!useFrameStream ? (job?.state==='completed' ? 'Đã phân tích · 100%' : job?.state==='failed' ? 'Phân tích thất bại' : `${job?.stage || 'Đang chuẩn bị'} · ${job?.progress || 0}%`) : job?.connection==='error' ? 'AI mất kết nối · video vẫn phát' : job?.connection==='connecting' ? 'Đang kết nối AI…' : job?.state==='ended' ? 'Đã phát hết video' : job?.state==='watching' ? 'Nhận diện khung đang phát' : 'Bấm phát để nhận diện'}
                 </div>
               </div>
             ) : (
@@ -594,17 +608,18 @@ function App() {
               <div className="progress-label"><span>{job.stage || 'Đang chuẩn bị phân tích'}</span><b>{job.progress || 0}%</b></div>
               <div className="progress-track" role="progressbar" aria-label="Tiến độ phân tích video" aria-valuemin={0} aria-valuemax={100} aria-valuenow={job.progress || 0}><span style={{width:`${job.progress || 0}%`}} /></div>
             </div>}
-            {file && previewUrl && job?.state==='completed' && <ReplayPanel key={previewUrl} source={previewUrl} mainVideoRef={mainVideoRef} annotations={result?.annotations || liveAnnotations} lineCalls={allLandingCalls} touchEvents={result?.contact_markers || []} reviewRequest={reviewRequest} Player={VideoWithOverlay} />}
+            {file && previewUrl && (useFrameStream || job?.state==='completed') && <ReplayPanel key={`${previewUrl}:${sessionVersion}`} source={previewUrl} mainVideoRef={mainVideoRef} annotations={result?.annotations || liveAnnotations} lineCalls={allLandingCalls} touchEvents={result?.contact_markers || []} reviewRequest={reviewRequest} Player={VideoWithOverlay} />}
             {file && <div className="video-actions"><button type="button" className="text-button" onClick={() => chooseFile(null)}>Đóng phiên · Xóa các đoạn VAR</button></div>}
             {file && (
               <div className="video-actions">
                 {result && <button type="button" className="text-button" onClick={exportResult}>Tải kết quả JSON</button>}
+                {useFrameStream && !cameraStream && <button type="button" className="text-button" onClick={()=>startNewSession(true)}>Kiểm tra chi tiết toàn video</button>}
                 <label className="text-button file-replace">
                   Chọn video khác
                   <input type="file" accept="video/*,.mkv,.mts" onChange={handleFileInputChange} />
                 </label>
                 {(job?.state === "failed" || error) && (
-                  <button type="button" className="text-button" onClick={startNewSession}>Phân tích lại</button>
+                  <button type="button" className="text-button" onClick={()=>startNewSession()}>Phân tích lại</button>
                 )}
                 <span>{file.name} · {(file.size / (1024 * 1024)).toFixed(1)} MB</span>
               </div>
