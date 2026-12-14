@@ -300,7 +300,12 @@ def verified_buffered_boundary(item,reason,uncertainty,radius,close_band):
     """Conservative side-view floor call; no binary label for ambiguous evidence."""
     if item.get('ground_contact') not in ('confirmed','estimated') or item.get('net_contact'):
         return None,'ground_unconfirmed_or_net_contact'
-    if reason not in (None,'serve_target_unknown','close_to_line_or_scope_boundary'):
+    # A far-court projection can have a wider error band yet still be
+    # decisive well away from the boundary. Keep the stricter band, not
+    # a universal 20 cm rejection regardless of actual landing distance.
+    if reason=='weak_projection_precision' and float(uncertainty)<=.35:
+        uncertainty=float(uncertainty)*1.5
+    elif reason not in (None,'serve_target_unknown','close_to_line_or_scope_boundary'):
         return None,reason
     if item.get('ground_evidence') in ('trajectory_only','near_racket_contact','racket_turn','airborne_near_player','separated_shadow'):
         return None,'ground_unconfirmed'

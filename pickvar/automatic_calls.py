@@ -338,8 +338,15 @@ def consolidate_floor_contacts(events,ball,fps):
                         not (last_hit is not None and old['frame_exact']<last_hit<e['frame_exact'])),None)
         if duplicate is None:
             result.append(e);landings.append(e);continue
-        old_rank=(duplicate.get('ground_contact')=='confirmed',duplicate.get('floor_strength',0))
-        new_rank=(e.get('ground_contact')=='confirmed',e.get('floor_strength',0))
+        def rank(candidate):
+            fit=candidate.get('measured_fit') or candidate
+            support=fit.get('support_frames') or []
+            try:
+                good_fit=len(set(support))>=6 and float(fit.get('fit_residual_px',float('inf')))<=4. and float(fit.get('leg_mismatch_px',float('inf')))<=4.
+            except (TypeError,ValueError):good_fit=False
+            return (candidate.get('ground_contact')=='confirmed',good_fit,candidate.get('floor_strength',0))
+        old_rank=rank(duplicate)
+        new_rank=rank(e)
         if new_rank>old_rank:
             result[result.index(duplicate)]=e;landings[landings.index(duplicate)]=e
     max_dt=max(3.,fps*.12)

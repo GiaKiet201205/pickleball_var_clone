@@ -2,7 +2,7 @@
 import numpy as np
 
 
-def fit_contact_center(ball, frame, fps):
+def fit_contact_center(ball, frame, fps, window_s=.13):
     """Return the best supported intersection of two local measured flight legs.
 
     The result is the projected ball CENTER, not the physical floor contact.
@@ -10,7 +10,7 @@ def fit_contact_center(ball, frame, fps):
     """
     if not np.isfinite(fps) or fps <= 0 or not np.isfinite(frame):
         return None
-    span=max(4., fps*.13)
+    span=max(4., fps*window_s)
     points=sorted((p for p in ball if p.get('state')=='det' and
                    abs(p['f']-frame)<=span), key=lambda p:p['f'])
     if len(points)<6 or len({p.get('seg') for p in points})!=1:
@@ -69,6 +69,7 @@ def refine_bounce_locations(events, ball, fps, view):
         e=dict(original)
         if e.get('type')=='bounce' and e.get('ground_contact')=='estimated':
             fit=fit_contact_center(ball,e['frame_exact'],fps)
+            if fit is None:fit=fit_contact_center(ball,e['frame_exact'],fps,window_s=.20)
             if fit is not None:
                 e.update(fit)
                 if e.get("measured_fit") is not None:
