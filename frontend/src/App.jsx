@@ -500,7 +500,7 @@ function App() {
     const video=mainVideoRef.current;
     video?.pause();streamClient.current?.close();
     if(file && video && video.readyState>=1)video.currentTime=0;
-    setError('');setSessionVersion(v=>v+1);
+    setJob(null);setError('');setSessionVersion(v=>v+1);
   }
 
 
