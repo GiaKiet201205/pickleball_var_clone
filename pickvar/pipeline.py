@@ -229,6 +229,12 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         near.interval=primary.interval
     last_full_court=-10**9
     last_person_recovery=-10**9
+    gap_recovery=None
+    if fast_buffer and view=='side' and acfg.get('buffered_bounce_recovery',True):
+        from .bounce_gap_recovery import BounceGapRecovery
+        gap_recovery=BounceGapRecovery(fps)
+    # Only a handful of recently predicted observations can be replaced.
+    recent_raw_indices={}
     try:
         while f < n:
             check()
@@ -240,6 +246,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
             source_time = float(cap.get(cv2.CAP_PROP_POS_MSEC)) / 1000.
             info['frame_time'] = source_time if source_time > previous_time else max(f/fps, previous_time + 1/fps)
             previous_time = info['frame_time']
+            info['recovered_ball_points']=[]
             court_tick=time.perf_counter()
             local_court=False
             if fast_buffer and primary is not None and near is not None and near.stabilize:
@@ -272,6 +279,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 accepted=primary.update(f,frame) if primary is not None else True
             info['primary_view']=primary.status() if primary is not None else None
             if primary is not None and primary.changed:
+                if gap_recovery is not None:gap_recovery.reset()
                 tracker.kf=None;tracker.last_measurement=None;tracker.missed=0;tracker._static.clear();tracker._pending=[];tracker._pending_frame=None
                 detector.background=None;detector._static_regions=[]
                 if hasattr(detector,'side_recovery'):detector.side_recovery.previous=None
@@ -285,6 +293,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 if near is not None:
                     near.reset_geometry()
             if not accepted:
+                if gap_recovery is not None:gap_recovery.reset()
                 info['player_sample']=True
                 timing['court']+=time.perf_counter()-court_tick
                 if paint_enabled:
@@ -420,9 +429,28 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                     if view=='side':motion_observations[f]=ball_blur_axis(frame,[o['x'],o['y']])
             info['ball_ground_observation']=ground_observations.get(f)
             info['ball_motion_observation']=motion_observations.get(f)
+            if gap_recovery is not None:
+                tick=time.perf_counter()
+                # Preserve radius information on the current measurement before
+                # the extra inference overwrites the detector's last-size cache.
+                recovered=gap_recovery.observe(f,frame,o,info['frame_time'],scene_id,detector,
+                    near.current.get('corners') if near is not None and near.current else None)
+                for point,shadow,motion in recovered:
+                    k=point['f'];index=recent_raw_indices.get(k)
+                    if index is None or raw[index].get('state')!='pred':continue
+                    raw[index]=point
+                    if v81_enabled:v81_raw.setdefault(k,[]).append((point['x'],point['y'],point['conf']))
+                    if use_v2:v2_detections.setdefault(k,[]).append((point['x'],point['y'],point['conf']))
+                    if shadow is not None:ground_observations[k]=shadow
+                    if motion is not None:motion_observations[k]=motion
+                    info['recovered_ball_points'].append(dict(point=point,shadow=shadow,motion=motion))
+                timing['ball']+=time.perf_counter()-tick
+                info['bounce_recovery_stats']=dict(gap_recovery.stats)
             if o:
                 o['t'] = info['frame_time']
+                recent_raw_indices[f]=len(raw)
                 raw.append(o)
+            recent_raw_indices={k:i for k,i in recent_raw_indices.items() if f-k<=6}
             persons = last_persons
             info['player_sample']=False
             if pose and f % acfg["pose_stride"] == 0 and (frame_cache is None or pose_unique!=frame_cache.unique_id):
@@ -574,6 +602,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                  'camera_selection':view_selection,'requested_camera':requested_cam,
                  'near_court_status':near.status() if near is not None else None},
         "ball": ball, "display_ball": display_ball, "players": players, "events": events,
+        **({'bounce_recovery_stats':dict(gap_recovery.stats),'bounce_diagnostic_raw':v81_raw} if gap_recovery is not None else {}),
         'court_projections':near.history if near is not None else {},
         **({'bounce_v81':v81_result} if v81_result is not None else {}),
         **({'track_backfill':backfill_result} if backfill_result is not None else {}),

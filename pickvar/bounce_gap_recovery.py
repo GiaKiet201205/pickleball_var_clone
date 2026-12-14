@@ -1,0 +1,126 @@
+"""Bounded, measured ROI backfill for uploaded sequential VAR.
+
+Only fill a short gap bracketed by real detections of the same segment.
+The images are original-resolution crops held in RAM, never written to disk.
+A recovery is a detector observation, not a predicted floor contact.
+"""
+from collections import deque, Counter
+import numpy as np
+
+
+class BounceGapRecovery:
+    def __init__(self, fps, max_gap=4, extra_per_second=6):
+        self.fps=max(1.,float(fps))
+        self.max_gap=max(1,int(max_gap))
+        self.extra_per_second=max(1,int(extra_per_second))
+        self.calls=deque()
+        self.stats=Counter()
+        self.reset()
+
+    def reset(self):
+        self.anchor=None
+        self.previous=None
+        self.pending=[]
+        self.scene=None
+
+    def observe(self, f, frame, point, time, scene, detector, corners=None):
+        if self.scene!=scene:
+            self.reset()
+            self.scene=scene
+        if point is None:
+            self.pending=[]
+            self.anchor=None
+            self.previous=None
+            return []
+        if point.get('state')=='det':
+            new=dict(point,t=time)
+            recovered=[]
+            if self.pending and self.anchor is not None:
+                recovered=self._recover(new,detector)
+            self.previous,self.anchor=self.anchor,new
+            self.pending=[]
+            return recovered
+        if point.get('state')!='pred' or self.anchor is None:
+            return []
+        gap=f-self.anchor['f']
+        if point.get('seg')!=self.anchor.get('seg') or not 1<=gap<=self.max_gap:
+            self.pending=[]
+            return []
+        # Restrict costly rechecks to a moving tracked ball in/near the court.
+        # A margin allows OUT bounces and a high ball in the far half.
+        a=np.array([self.anchor['x'],self.anchor['y']],float)
+        p=np.array([point['x'],point['y']],float)
+        if not np.isfinite(p).all():return []
+        if corners is not None:
+            c=np.asarray(corners,float)
+            if c.shape==(4,2):
+                lo,hi=c.min(axis=0),c.max(axis=0)
+                pad=np.maximum(50.,(hi-lo)*.30)
+                if np.any(p<lo-pad) or np.any(p>hi+pad):return []
+        if self.previous is None or self.previous.get('seg')!=point.get('seg'):
+            return []
+        prev=np.array([self.previous['x'],self.previous['y']],float)
+        speed=float(np.linalg.norm(a-prev))/max(1,self.anchor['f']-self.previous['f'])
+        if speed<.7:return []
+        # Enclose both the incoming extrapolation and the last observed ball;
+        # after a bounce, the real point may be behind the prediction.
+        radius=min(150.,max(58.,36.+speed*gap*.8))
+        h,w=frame.shape[:2]
+        lo=np.maximum(0,np.floor(np.minimum(a,p)-radius).astype(int))
+        hi=np.minimum([w,h],np.ceil(np.maximum(a,p)+radius).astype(int))
+        if np.any(hi-lo<24) or np.any(hi-lo>480):return []
+        self.pending.append((f,time,lo,frame[lo[1]:hi[1],lo[0]:hi[0]].copy()))
+        self.stats['cached_frames']+=1
+        return []
+
+    def _recover(self, end, detector):
+        start=self.anchor
+        span=end['f']-start['f']
+        if start.get('seg')!=end.get('seg') or not 2<=span<=self.max_gap+1:
+            return []
+        a=np.array([start['x'],start['y']],float)
+        b=np.array([end['x'],end['y']],float)
+        speed=float(np.linalg.norm(b-a))/span
+        if not np.isfinite(speed) or speed>100.:return []
+        while self.calls and end['f']-self.calls[0]>=self.fps:
+            self.calls.popleft()
+        available=self.extra_per_second-len(self.calls)
+        recovered=[]
+        # Check central frames first: they are most likely to contain the turn.
+        for f,t,lo,crop in sorted(self.pending,key=lambda p:abs(p[0]-(start['f']+end['f'])/2)):
+            if available<=0:
+                self.stats['budget_skipped']+=1
+                continue
+            self.calls.append(end['f']);available-=1
+            self.stats['inference_frames']+=1
+            expected=a+(b-a)*((f-start['f'])/span)
+            gate=min(40.,max(8.,6.+speed*span*.42))
+            local_expected=expected-lo
+            # Original pixels, with a larger inference size for small/blurry balls.
+            candidates=detector._predict(crop,768,conf=.035)
+            sizes=list(getattr(detector,'_last_sizes',[]))
+            ranked=[]
+            for x,y,conf in candidates:
+                point=np.array([x,y],float)+lo
+                dist=float(np.linalg.norm(point-expected))
+                if conf<max(.08,float(detector.conf)) or dist>gate:continue
+                radius=next((r for sx,sy,r in sizes if abs(sx-x)<.01 and abs(sy-y)<.01),None)
+                anchors=[p.get('radius_px') for p in (start,end) if p.get('radius_px') is not None]
+                if radius is not None and anchors:
+                    typical=float(np.median(anchors))
+                    if not max(.8,typical*.35)<=radius<=max(3.,typical*2.8):continue
+                ranked.append((dist/gate-.65*conf,point,float(conf),radius))
+            ranked.sort(key=lambda p:p[0])
+            if not ranked:continue
+            best=ranked[0]
+            if any(np.linalg.norm(p[1]-best[1])>3. and p[0]-best[0]<.18 for p in ranked[1:]):
+                self.stats['ambiguous_frames']+=1
+                continue
+            _,xy,conf,radius=best
+            from .ground_contact import ball_shadow,ball_blur_axis
+            point=dict(f=f,t=t,x=float(xy[0]),y=float(xy[1]),conf=conf,state='det',
+                       seg=start['seg'],radius_px=radius,recovery='buffered_roi')
+            local=xy-lo
+            recovered.append((point,ball_shadow(crop,local),ball_blur_axis(crop,local)))
+            self.stats['recovered_frames']+=1
+        return sorted(recovered,key=lambda item:item[0]['f'])

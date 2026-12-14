@@ -52,7 +52,11 @@ def curved_side_landings(ball,events,players,fps,motion_samples=None):
                for key in nearby if abs(key-frame)<=2 for p in players[key]):continue
         result.append(dict(type='bounce',source='curved_side_floor',frame=round(frame),frame_exact=frame,t=t,
                            image_xy=point.tolist(),ground_frame=frame,ground_time=t,ground_contact='estimated',
-                           ground_evidence='ballistic_velocity_impulse',image_uncertainty_px=miss/2,needs_review=True,confidence='low',floor_strength=float(delta[1]/speed)))
+                           ground_evidence='ballistic_velocity_impulse',image_uncertainty_px=miss/2,needs_review=True,confidence='low',floor_strength=float(delta[1]/speed),
+                           measured_fit=dict(center_image_xy=point.tolist(),contact_frame=frame,
+                               support_frames=[int(p['f']) for p in samples],
+                               bracket_frames=[int(samples[3]['f']),int(samples[4]['f'])],
+                               fit_residual_px=float(np.sqrt(np.mean(np.sum((xy-fitted)**2,axis=1)))),leg_mismatch_px=miss)))
     return result
 
 

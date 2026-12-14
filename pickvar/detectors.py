@@ -100,8 +100,8 @@ class BallDetector:
             if not stationary:kept.append((x,y,conf))
         return kept
 
-    def _predict(self, frame, imgsz):
-        kw = dict(imgsz=imgsz, conf=self.conf, verbose=False, max_det=10,
+    def _predict(self, frame, imgsz, conf=None):
+        kw = dict(imgsz=imgsz, conf=self.conf if conf is None else conf, verbose=False, max_det=10,
                   classes=self.classes)
         if self.half:
             kw['half'] = True
@@ -247,16 +247,17 @@ class BallDetector:
         import numpy as np
         h,w=frame.shape[:2]
         local=[];sizes=[];full=[];extra=[];used_local=False
-        if not force_full and tracker.kf is not None and tracker.missed<=2:
+        if not force_full and tracker.kf is not None and tracker.missed<=4:
             velocity=np.asarray(tracker.kf.s[2:])*getattr(tracker,'current_dt',1.)
             centre=np.asarray(tracker.kf.s[:2])+velocity
-            radius=min(240.,max(76.,66.+1.7*np.linalg.norm(velocity)))
+            critical=tracker.missed>0 or velocity[1]>max(.7,np.linalg.norm(velocity)*.12)
+            radius=min(240.,max(76.,66.+1.7*np.linalg.norm(velocity)+18*tracker.missed))
             lo=np.maximum(0,np.floor(centre-radius).astype(int))
             hi=np.minimum([w,h],np.ceil(centre+radius).astype(int))
             if np.all(hi-lo>=24):
                 used_local=True
                 far=corners is not None and centre[1]<float(np.mean(np.asarray(corners)[:,1]))
-                local=[(float(x+lo[0]),float(y+lo[1]),c) for x,y,c in self._predict(frame[lo[1]:hi[1],lo[0]:hi[0]],640 if far else 512)]
+                local=[(float(x+lo[0]),float(y+lo[1]),c) for x,y,c in self._predict(frame[lo[1]:hi[1],lo[0]:hi[0]],768 if critical and far else 640 if far or critical else 512)]
                 sizes=[(x+lo[0],y+lo[1],r) for x,y,r in self._last_sizes]
                 gate=max(20.,min(radius,tracker.gate_px+np.linalg.norm(velocity)))
                 supported=sorted((p for p in self._filter_static(frame,local) if p[2]>=max(.15,self.conf) and np.linalg.norm(np.asarray(p[:2])-centre)<=gate),key=lambda p:p[2],reverse=True)

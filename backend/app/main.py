@@ -321,6 +321,8 @@ class LiveEventSummary:
         self.event_log = []
         self.provisional_events = []
         self.floor_candidates = []
+        self.bounce_rejections=Counter()
+        self.settled_ground_candidates=[]
 
     @staticmethod
     def limits(fps, cfg):
@@ -382,6 +384,13 @@ class LiveEventSummary:
             # early only when independent ground-contact checks also pass.
             engine_confirmed=engine_candidates is not None and event.get("ground_contact") in ("confirmed","estimated") and any(e.get("engine_status")=="confirmed" and e.get("type")=="bounce" and same_floor_contact(event,e,fps) for e in candidates)
             settled=event["frame_exact"]<=cutoff or engine_confirmed
+            if settled and cfg['analyze'].get('buffered_verified_calls',False) and event['type']=='bounce':
+                if event.get('ground_contact') in ('confirmed','estimated'):
+                    if not any(same_floor_contact(event,old,fps) for old in self.settled_ground_candidates[-8:]):
+                        self.settled_ground_candidates.append(dict(event))
+                        if event.get('verdict') not in ('IN','OUT'):
+                            self.bounce_rejections[event.get('line_call_reason') or event.get('line_call_status') or 'unclassified']+=1
+                else:self.bounce_rejections[event.get('ground_evidence') or 'ground_unconfirmed']+=1
             public["event_status"]="settled" if settled else "provisional"
             if event.get('scene_id')!=self.scene_id:
                 self.closed_at=None;self.scene_id=event.get('scene_id')
@@ -501,6 +510,15 @@ def _run_analysis(
                 else:analysis_spans.append(dict(start=frame,end=frame,scene_id=scene_id))
             elif primary:
                 live_counts.closed_at=frame
+            for recovered in video_meta.get('recovered_ball_points',[]):
+                point=recovered['point'];k=point['f']
+                if k<ready_count:continue  # never rewrite published annotations
+                for i in range(len(raw)-1,-1,-1):
+                    if raw[i]['f']==k and raw[i].get('state')=='pred':
+                        raw[i]=point
+                        if recovered.get('shadow') is not None:visual_samples[k]=recovered['shadow']
+                        if recovered.get('motion') is not None:motion_samples[k]=recovered['motion']
+                        break
             if ball:
                 raw.append(ball)
             if video_meta.get('ball_ground_observation') is not None:
@@ -643,6 +661,8 @@ def _run_analysis(
                 changes['source_fps']=fps
                 event_work_s+=time.perf_counter()-event_started
                 if buffered:
+                    changes['bounce_recovery']=video_meta.get('bounce_recovery_stats',{})
+                    changes['bounce_rejections']=dict(live_counts.bounce_rejections)
                     changes['court_checks']=video_meta.get('sequential_court_checks',{})
                     stage=video_meta.get('sequential_timing',{})
                     ms=lambda value:round(1000*value/max(1,frame+1),2)
@@ -788,6 +808,11 @@ def _run_analysis(
                 "heatmap": heatmap,
                 "heatmap_space": ('court_meters' if result['meta']['calibrated'] else 'normalized_court') if heatmap else 'unavailable',
                 "events": events,
+                **({"bounce_funnel":{"raw":result.get("bounce_diagnostic_raw",{}),"path":result["ball"],
+                    "events":[e for e in live_counts.event_log if e.get("verdict") in ("IN","OUT")],
+                    "ground_candidates":live_counts.settled_ground_candidates,
+                    "final_calls":landing_estimates,"rejections":dict(live_counts.bounce_rejections),
+                    "recovery":result.get("bounce_recovery_stats",{})}} if buffered else {}),
                 **({"landing_estimates":landing_estimates,"trajectory_exits":trajectory_exits,
                     "contact_markers":contact_markers,"court_projections":result.get('court_projections',{})} if binary_upload else {}),
                 "annotations": annotations,
