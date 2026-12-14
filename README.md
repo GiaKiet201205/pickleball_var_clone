@@ -24,6 +24,14 @@ Chọn video, kiểm tra hình sân, quỹ đạo bóng và các điểm nảy. 
 
 Luồng trực tiếp tách xử lý bóng và cảnh thành hai worker: bóng trả kết quả ngay sau detector/tracker; sân, pose và điểm chạm chạy từ frame mới nhất ở tối đa 10 Hz. Snapshot/heatmap gửi tối đa 1 Hz, bảng bên phải cập nhật tối đa 5 Hz. Overlay bám pixel của frame đang phát và ghép patch theo timestamp/epoch. Sân đã khóa được kiểm tra lại độ khít vạch mỗi khoảng 0,75 giây, chỉ cập nhật khi có cải thiện và chuyển góc mượt trong 250 ms. Xem [chi tiết và giới hạn kiểm chứng](docs/live_alignment.md).
 
+## Chia sẻ link cho người khác (Linux)
+
+Từ thư mục repo, chạy:
+```bash
+bash share_app.sh
+```
+Script build giao diện, chạy backend riêng ở cổng 8765 và tạo HTTPS URL tạm bằng Cloudflare Quick Tunnel. Nếu chưa có `cloudflared`, script tải binary chính thức về `outputs/share/`. Copy URL `https://…trycloudflare.com` trong terminal gửi cho người khác; họ mở bằng trình duyệt, không cần cài repo hay weights. Video được xử lý trên máy đang chạy script. Giữ máy và terminal mở; Ctrl+C dừng chia sẻ, lần chạy sau có URL mới. Cần môi trường Python của dự án, Node.js/npm, curl và kết nối Internet. Log backend: `outputs/share/backend.log`. Có thể đổi cổng bằng `SHARE_PORT=8766 bash share_app.sh`.
+
 ## Huấn luyện bóng
 ```bash
 python scripts/01_extract_frames.py --cam side --stride 6

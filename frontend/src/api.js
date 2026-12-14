@@ -1,4 +1,4 @@
-export const API_BASE = import.meta.env?.VITE_API_BASE || "http://127.0.0.1:8000";
+export const API_BASE = import.meta.env?.VITE_API_BASE || globalThis.location?.origin || "http://127.0.0.1:8000";
 
 export function getLiveFrameUrl(jobId, sequence) {
   return `${API_BASE}/api/analyze/${jobId}/frame?seq=${sequence}`;
