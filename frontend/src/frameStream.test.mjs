@@ -97,3 +97,15 @@ test('latest-only mailbox replaces old frames while inference is busy',async()=>
  video.currentTime=1.09;await client.submit(video,{mediaTime:1.09});client.seek();
  socket.message({type:'frame_result',sequence:2,epoch:0});assert.equal(socket.sent.length,3);
 });
+
+test('scene patch preserves ball data and never acknowledges a ball frame',async()=>{
+ const {client,socket,video,results}=setup();
+ await client.submit(video,{mediaTime:1});
+ socket.message({type:'scene_result',lane:'scene',epoch:0,sequence:1,annotation:{time:1,players:[{id:'P1'}]}});
+ assert.equal(client.pending.size,1);assert.equal(results.length,1);
+ const ball={time:1,epoch:0,ball:[30,40],ball_state:'det'};
+ const merged=upsertAnnotation([ball],{...results[0].annotation,epoch:0});
+ assert.deepEqual(merged[0].ball,[30,40]);assert.equal(merged[0].players[0].id,'P1');
+ client.seek();socket.message({type:'scene_result',epoch:0,annotation:{time:1}});
+ assert.equal(results.length,1);
+});

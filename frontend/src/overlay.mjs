@@ -83,6 +83,15 @@ export function annotationAt(annotations, time) {
   if (index < 0) return null;
   const selected = annotations[index];
   const next=annotations[index+1];
+  if(selected.transport==='frames' && selected.ball_state==='det' && next?.ball_state==='det' &&
+      selected.ball && next.ball && next.time>selected.time && next.time-selected.time<=Math.min(.10,3/(selected.fps || 30)) &&
+      selected.ball_seg===next.ball_seg && selected.epoch===next.epoch &&
+      selected.primary_view?.scene_id===next.primary_view?.scene_id && time<next.time &&
+      selected.primary_view?.accepted!==false && next.primary_view?.accepted!==false){
+    const fraction=(time-selected.time)/(next.time-selected.time);
+    return {...selected,time,ball:selected.ball.map((v,i)=>v+(next.ball[i]-v)*fraction),
+      ball_state:time>selected.time+epsilon ? 'interp':'det',ball_bracketed:true,display_only:true};
+  }
   const duration = selected.transport==='frames' ? Math.min(.2,next ? next.time-selected.time : .2) : next && next.frame===selected.frame+1 ? next.time-selected.time : 1 / (selected.fps || 30);
   // A missing interval must not leave an old ring on screen.
   if (time - selected.time >= duration + .002) return null;
@@ -143,9 +152,23 @@ export function ballTrail(annotations, time, duration = .28) {
 export function courtAnnotationAt(annotations,time) {
   let lo=0,hi=annotations.length;
   while(lo<hi){const mid=(lo+hi)>>>1;if(annotations[mid].time<=time+1e-5)lo=mid+1;else hi=mid;}
-  const item=annotations[lo-1];
-  if(!item || item.primary_view?.accepted===false || item.court_corners?.length!==4)return null;
-  return time-item.time<=.65 ? item : null;
+  const latest=annotations[lo-1];
+  if(!latest || latest.primary_view?.accepted===false ||
+      latest.court_corners!==undefined && latest.court_corners?.length!==4)return null;
+  const candidates=[];
+  for(let i=lo-1;i>=0 && time-annotations[i].time<=2.;i--){
+    const item=annotations[i];
+    if(item.epoch!==latest.epoch || item.primary_view?.scene_id!==latest.primary_view?.scene_id || item.primary_view?.accepted===false)break;
+    if(item.court_corners?.length===4 && time-(item.court_time ?? item.time)<=(item.court_time!=null ? 1.5 : .65))candidates.push(item);
+  }
+  candidates.sort((a,b)=>(b.court_time ?? b.time)-(a.court_time ?? a.time) ||
+    (b.court_display_received_time ?? -Infinity)-(a.court_display_received_time ?? -Infinity));
+  const current=candidates[0];if(!current)return null;
+  const previous=candidates.find(p=>(p.court_time ?? p.time)<(current.court_time ?? current.time));
+  const start=current.court_display_received_time ?? current.court_time ?? current.time;
+  if(!previous || time>=start+.25)return current;
+  const weight=Math.max(0,Math.min(1,(time-start)/.25));
+  return {...current,court_corners:current.court_corners.map((p,i)=>p.map((v,j)=>previous.court_corners[i][j]+weight*(v-previous.court_corners[i][j])))};
 }
 
 export function peopleAnnotationAt(annotations,time) {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { analysisClientId,nextAnalysisSequence } from "./analysisSession.mjs";
 import { PixelBallTrail } from "./pixelBallTrail.mjs";
 import { annotationAt, ballTrail, peopleAnnotationAt, courtAnnotationAt, stampEventArrivals, visibleLineCall, liveLandingDisplays, mergeLandingDisplays, isBinaryLandingCall, landingCallLabel, ballRingRadius, resultLandingCalls } from "./overlay.mjs";
@@ -87,6 +87,8 @@ function CourtHeatmap({ data, mode, relative = false }) {
   );
 }
 
+const MemoCourtHeatmap=memo(CourtHeatmap);
+
 function EmptyCourt() {
   return (
     <div className="empty-court">
@@ -166,7 +168,8 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
   // A current measurement is distinct from an interpolated/predicted location.
   const pixelBall=pixelPath?.at(-1);
   const ring=pixelBall && mediaTime-pixelBall.time<=.04 ? pixelBall : annotation;
-  if(ring?.ball && (ring.ball_state==='det' || ring.ball_state==='interp' && ring.ball_bracketed)){
+  const ringFresh=ring?.transport!=='frames' || mediaTime-ring.time<=Math.max(.04,1/(ring.fps || 30));
+  if(ringFresh && ring?.ball && (ring.ball_state==='det' || ring.ball_state==='interp' && ring.ball_bracketed)){
     const [bx,by]=ring.ball;
     const x=offsetX+bx*fit,y=offsetY+by*fit;
     context.save();context.beginPath();context.arc(x,y,ballRingRadius(ring.ball_radius_px,fit,ratio),0,Math.PI*2);
@@ -206,7 +209,7 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
 
 }
 
-function VideoWithOverlay({ source, annotations = [], mediaRef, controls = true, analysisPending = false, lineCalls = null, onCourtPoint, touchEvents=[], onMediaTime, mediaStream=null, onVideoFrame, onVideoPlay, onVideoPause, onVideoEnded, onVideoSeek, pixelTrailRef }) {
+function VideoWithOverlay({ source, annotations = [], mediaRef, controls = true, analysisPending = false, lineCalls = null, onCourtPoint, touchEvents=[], onMediaTime, mediaStream=null, onVideoFrame, onVideoPlay, onVideoPause, onVideoEnded, onVideoSeek, pixelTrailRef, annotationStore }) {
   const ownVideoRef = useRef(null);
   const videoRef = mediaRef || ownVideoRef;
   const canvasRef = useRef(null);
@@ -223,7 +226,7 @@ function VideoWithOverlay({ source, annotations = [], mediaRef, controls = true,
     return ()=>{if(mediaStream && video.srcObject===mediaStream)video.srcObject=null;};
   },[mediaStream,videoRef]);
   useEffect(()=>{if(analysisPending)videoRef.current?.pause();},[analysisPending,videoRef]);
-  annotationRef.current = annotations;
+  annotationRef.current = annotationStore?.current ?? annotations;
   lineCallRef.current = lineCalls;
 
   useEffect(() => {
@@ -233,7 +236,7 @@ function VideoWithOverlay({ source, annotations = [], mediaRef, controls = true,
     presentedTimeRef.current = null;
     const pixels=streamCallback.current && pixelTrailRef ? new PixelBallTrail() : null;
     if(pixelTrailRef)pixelTrailRef.current=pixels;
-    const draw = () => drawVideoOverlay(canvas, video, annotationRef.current,
+    const draw = () => drawVideoOverlay(canvas, video, annotationStore?.current ?? annotationRef.current,
       presentedTimeRef.current ?? video.currentTime, lineCallRef.current,touchesRef.current,Boolean(streamCallback.current),pixelTrailRef?.current);
     const onTimeUpdate = () => {
       if (!video.requestVideoFrameCallback || video.paused) draw();
@@ -250,8 +253,10 @@ function VideoWithOverlay({ source, annotations = [], mediaRef, controls = true,
       const paint = (_, metadata) => {
         presentedTimeRef.current = metadata.mediaTime;
         pixels?.capture(video,metadata.mediaTime);
+        const stored=annotationAt(annotationStore?.current ?? annotationRef.current,metadata.mediaTime);
+        if(stored?.ball_state==='det')pixels?.seed(stored);
         streamCallback.current?.(video,metadata);clockRef.current?.(metadata.mediaTime);
-        drawVideoOverlay(canvas, video, annotationRef.current, metadata.mediaTime, lineCallRef.current,touchesRef.current,Boolean(streamCallback.current),pixelTrailRef?.current);
+        drawVideoOverlay(canvas, video, annotationStore?.current ?? annotationRef.current, metadata.mediaTime, lineCallRef.current,touchesRef.current,Boolean(streamCallback.current),pixelTrailRef?.current);
         frameId = video.requestVideoFrameCallback(paint);
       };
       frameId = video.requestVideoFrameCallback(paint);
@@ -271,12 +276,12 @@ function VideoWithOverlay({ source, annotations = [], mediaRef, controls = true,
         else cancelAnimationFrame(frameId);
       }
     };
-  }, [source, mediaStream, videoRef, pixelTrailRef]);
+  }, [source, mediaStream, videoRef, pixelTrailRef, annotationStore]);
 
   useEffect(() => {
     const video = videoRef.current;
     if (video && canvasRef.current) {
-      drawVideoOverlay(canvasRef.current, video, annotations,
+      drawVideoOverlay(canvasRef.current, video, annotationStore?.current ?? annotations,
         presentedTimeRef.current ?? video.currentTime, lineCallRef.current,touchesRef.current,Boolean(streamCallback.current),pixelTrailRef?.current);
     }
   }, [annotations, lineCalls, touchEvents, videoRef]);
@@ -314,6 +319,7 @@ function App() {
   const useFrameStream=Boolean(cameraStream || (file && !offlineAnalysis));
   const streamClient=useRef(null);
   const pixelTrail=useRef(null);
+  const liveAnnotationStore=useRef([]);
   const committedEvents=useRef([]);
   const eventArrivals=useRef(new Map());
   const [job, setJob] = useState(null);
@@ -368,9 +374,11 @@ function App() {
   useEffect(()=>{
     if(!useFrameStream || (!cameraStream && !previewUrl))return undefined;
     let active=true;
-    clockThrottle.current=0;pixelTrail.current?.reset();
+    clockThrottle.current=0;pixelTrail.current?.reset();liveAnnotationStore.current=[];
     committedEvents.current=[];eventArrivals.current=new Map();setLiveAnnotations([]);setLiveEvents([]);setMediaTime(0);setReviewRequest(null);setJobId(null);
     setJob({transport:'frames',state:'ready',mode});
+    let uiTimer=null,lastUI=0,pendingJob={},pendingEvents=[];
+    const flushUI=()=>{uiTimer=null;lastUI=performance.now();if(!active)return;setLiveAnnotations(liveAnnotationStore.current);setLiveEvents(pendingEvents);setJob(previous=>({...previous,...pendingJob}));};
     const client=new FrameStreamClient({url:frameSocketUrl(API_BASE),camera,mode,source:cameraStream ? 'camera' : 'file',maxInFlight:1,latestOnly:true,ballObservations:t=>pixelTrail.current?.observations(t) || [],
       onStatus:status=>{if(!active)return;if(status.state==='error')setError(status.message);
         if(status.id)setJobId(status.id);
@@ -380,21 +388,28 @@ function App() {
         }},
       onResult:data=>{
         if(!active || !data.annotation)return;
-        pixelTrail.current?.seed(data.annotation);
+        if(data.lane!=='scene')pixelTrail.current?.seed(data.annotation);
         const stamp=events=>stampEventArrivals(events,eventArrivals.current,mainVideoRef.current?.currentTime ?? data.source_time,data.epoch);
-        const merged=mergeStreamEvents(committedEvents.current,stamp(data.events_delta || []),stamp(data.provisional_events || []));
-        committedEvents.current=merged.committed;
-        setLiveEvents(merged.events);
-        setLiveAnnotations(items=>upsertAnnotation(items,{...data.annotation,epoch:data.epoch}));
-        setJob(previous=>({...previous,transport:'frames',state:mainVideoRef.current?.ended ? 'ended' : mainVideoRef.current?.paused ? 'paused' : 'watching',
-          snapshot:data.snapshot,effective_camera:data.effective_camera,near_court_status:data.near_court_status,
-          source_fps:data.source_fps,analysis_fps:data.received_fps || 1000/Math.max(1,data.frame_processing_ms),
-          frame_processing_ms:data.frame_processing_ms,coverage_limited:data.coverage_limited,source_time:data.source_time,
-          client_skipped_frames:data.client_skipped_frames,latency_ms:data.round_trip_ms,ball_diagnostics:data.ball_diagnostics}));
+        if(data.events_delta!==undefined || data.provisional_events!==undefined){
+          const merged=mergeStreamEvents(committedEvents.current,stamp(data.events_delta || []),stamp(data.provisional_events || []));
+          committedEvents.current=merged.committed;pendingEvents=merged.events;
+        }
+        const patch={...data.annotation,epoch:data.epoch};
+        if(data.lane==='scene')patch.court_display_received_time=mainVideoRef.current?.currentTime ?? patch.time;
+        liveAnnotationStore.current=upsertAnnotation(liveAnnotationStore.current,patch);
+        pendingJob={...pendingJob,transport:'frames',state:mainVideoRef.current?.ended ? 'ended' : mainVideoRef.current?.paused ? 'paused' : 'watching'};
+        if(data.snapshot)pendingJob.snapshot=data.snapshot;
+        for(const key of ['effective_camera','near_court_status','source_fps','frame_processing_ms','coverage_limited','source_time','client_skipped_frames','ball_diagnostics'])if(data[key]!==undefined)pendingJob[key]=data[key];
+        if(data.lane!=='scene'){
+          pendingJob.analysis_fps=data.received_fps || 1000/Math.max(1,data.frame_processing_ms);
+          pendingJob.latency_ms=data.round_trip_ms;
+        }
+        if(performance.now()-lastUI>=200)flushUI();
+        else if(uiTimer===null)uiTimer=setTimeout(flushUI,200-(performance.now()-lastUI));
       }});
     streamClient.current=client;
     if(file && !cameraStream){client.connect();mainVideoRef.current?.play().catch(()=>{});}
-    return ()=>{active=false;client.close();if(streamClient.current===client)streamClient.current=null;};
+    return ()=>{active=false;clearTimeout(uiTimer);client.close();if(streamClient.current===client)streamClient.current=null;};
   },[previewUrl,cameraStream,camera,mode,sessionVersion,useFrameStream,file]);
 
   useEffect(()=>{
@@ -570,7 +585,8 @@ function App() {
                 <VideoWithOverlay
                   source={previewUrl}
                   mediaRef={mainVideoRef}
-                  pixelTrailRef={undefined}
+                  pixelTrailRef={useFrameStream ? pixelTrail : undefined}
+                  annotationStore={useFrameStream ? liveAnnotationStore : undefined}
                   analysisPending={!!file && offlineAnalysis && job?.state!=='completed' && job?.state!=='failed'}
                   annotations={useFrameStream ? liveAnnotations : job?.state==='completed' ? result?.annotations || [] : []}
                   lineCalls={useFrameStream || job?.state==='completed' ? videoLandingCalls : []}
@@ -581,7 +597,7 @@ function App() {
                   onVideoPause={useFrameStream ? event=>{const state=event.currentTarget.ended ? 'ended' : 'paused';setJob(previous=>previous ? {...previous,state} : previous);} : undefined}
                   onVideoEnded={useFrameStream ? ()=>setJob(previous=>previous ? {...previous,state:'ended'} : previous) : undefined}
                   onVideoSeek={()=>{streamClient.current?.seek();pixelTrail.current?.reset();}}
-                  onMediaTime={t=>{if(Math.abs(t-clockThrottle.current)>.08){clockThrottle.current=t;setMediaTime(t);}}}
+                  onMediaTime={t=>{if(Math.abs(t-clockThrottle.current)>.20){clockThrottle.current=t;setMediaTime(t);}}}
 
                 />
                 <div className="processing-chip"><span className={isProcessing || job?.state==='watching' ? 'spinner' : ''} />
@@ -673,7 +689,7 @@ function App() {
             </div>
             {result?.heatmap?.length ? (
               <>
-                <CourtHeatmap data={result.heatmap} mode={mode} relative={result.heatmap_space === "normalized_court"} />
+                <MemoCourtHeatmap data={result.heatmap} mode={mode} relative={result.heatmap_space === "normalized_court"} />
                 {result.heatmap_space === "normalized_court" && <p className="relative-heatmap-note">Bản đồ vị trí tương đối từ vùng sân được nhận diện.</p>}
               </>
             ) : result ? (

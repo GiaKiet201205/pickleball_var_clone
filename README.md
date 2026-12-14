@@ -22,6 +22,8 @@ npm run dev
 ```
 Chọn video, kiểm tra hình sân, quỹ đạo bóng và các điểm nảy. IN/OUT là đánh giá vị trí so với biên sân, không phải điểm trận. Điểm chạm trong phạm vi polygon sân nhận diện hoặc chạm biên tính IN; ngoài sân tính OUT. Không hiển thị trạng thái “CẦN XEM LẠI”. Viền sân luôn xanh liền, kể cả lúc giữ sân.
 
+Luồng trực tiếp tách xử lý bóng và cảnh thành hai worker: bóng trả kết quả ngay sau detector/tracker; sân, pose và điểm chạm chạy từ frame mới nhất ở tối đa 10 Hz. Snapshot/heatmap gửi tối đa 1 Hz, bảng bên phải cập nhật tối đa 5 Hz. Overlay bám pixel của frame đang phát và ghép patch theo timestamp/epoch. Sân đã khóa được kiểm tra lại độ khít vạch mỗi khoảng 0,75 giây, chỉ cập nhật khi có cải thiện và chuyển góc mượt trong 250 ms. Xem [chi tiết và giới hạn kiểm chứng](docs/live_alignment.md).
+
 ## Huấn luyện bóng
 ```bash
 python scripts/01_extract_frames.py --cam side --stride 6
@@ -39,7 +41,7 @@ cd frontend && npm test
 ```
 
 ## Chẩn đoán bóng và dữ liệu mới (video offline)
-Web phân tích toàn bộ video trước khi phát lại. Vòng xanh là detection đo được, vòng vàng nét đứt là vị trí ước tính, không dùng làm bằng chứng chạm đất. Viền xanh nhạt là hình sân nhận diện. Mặc định không fallback COCO, không tự đổi sang model Side, không dùng heuristic màu. Có thể chỉnh `configs/project.yaml`.
+Chế độ offline phân tích toàn bộ video trước khi phát lại. Luồng trực tiếp phân tích các frame đang phát. Viền sân luôn xanh liền. Mặc định không fallback COCO, không tự đổi sang model Side. Bộ bám pixel cho hiển thị được khởi tạo bằng detection; nó không thay thế detector. Có thể chỉnh `configs/project.yaml`.
 
 ```bash
 python scripts/24_diagnose_ball.py --video test.mp4 --max-frames 600 --output outputs/diag_test

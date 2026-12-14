@@ -1,6 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { annotationAt, ballTrail, landingCallLabel } from './overlay.mjs';
+import {courtAnnotationAt} from './overlay.mjs';
+test('short bracket interpolation stays inside measured segment and epoch',()=>{
+ const base={transport:'frames',fps:30,epoch:0,ball_seg:2,ball_state:'det'};
+ const a={...base,time:1,ball:[10,20]},b={...base,time:1.06,ball:[70,80]};
+ const mid=annotationAt([a,b],1.03);
+ assert.ok(mid.ball.every((v,i)=>Math.abs(v-[40,50][i])<1e-6));
+ assert.equal(mid.ball_state,'interp');assert.equal(mid.display_only,true);
+ assert.equal(annotationAt([a,{...b,epoch:1}],1.03).ball_bracketed,undefined);
+ assert.equal(annotationAt([a,{...b,ball_seg:3}],1.03).ball_bracketed,undefined);
+ assert.equal(annotationAt([a],1.03).ball_bracketed,undefined);
+});
+test('late court patch wins over older context and blends from arrival time',()=>{
+ const corners=[[0,0],[100,0],[100,100],[0,100]];
+ const base={epoch:0,primary_view:{accepted:true,scene_id:1}};
+ const a={...base,time:1,court_time:1,court_corners:corners};
+ const b={...base,time:1.5,court_time:1.5,court_display_received_time:1.7,court_corners:corners.map(p=>p.map(v=>v+10))};
+ const fast={...base,time:1.75,court_time:1.5,court_corners:b.court_corners};
+ const mixed=courtAnnotationAt([a,b,fast],1.825);
+ assert.ok(Math.abs(mixed.court_corners[0][0]-5)<1e-6);
+ assert.equal(courtAnnotationAt([a,b,fast],2).court_corners[0][0],10);
+ assert.equal(b.court_corners[0][0],10);
+ const ballOnly={...base,time:1.8,ball:[20,30]};
+ assert.ok(courtAnnotationAt([a,b,ballOnly],1.825));
+});
 const frames = Array.from({length: 60}, (_, f) => ({frame: f, time: f/60, fps: 60, ball: [f*30, 0]}));
 test('fast ball uses decoded frame time without a 10 Hz hold', () => {
   for (const frame of frames) assert.equal(annotationAt(frames,frame.time).ball[0],frame.frame*30);

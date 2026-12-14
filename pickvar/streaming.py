@@ -1,5 +1,6 @@
 """Stateful inference on received frames. No video reader, pre-pass or file job."""
 from collections import Counter,deque
+from types import SimpleNamespace
 import copy
 import json
 import math
@@ -56,13 +57,27 @@ def decode_frame_packet(packet):
     return header,frame
 
 
+class _NoPose:
+    def __init__(self):
+        self.tracker=SimpleNamespace(tracks={},previous_gray=None,max_missed=2)
+        self.scene=None;self._scene_initialized=False;self._live_external_scene=False
+    def __call__(self,*args,**kwargs):return []
+    def configure_ball_search(self,*args):pass
+    def prepare_frame(self,*args):pass
+    def track(self,*args):return []
+
+class _NoBall:
+    def configure_ball_search(self,*args):pass
+    def __call__(self,*args,**kwargs):return []
+
+
 class FrameStreamAnalyzer:
     def __init__(self,cfg,camera,mode,summary_factory,label_assigner,models_factory=None):
         if set(cfg.get("cameras", {})) == {"side"}:
             if camera not in ("side", "auto"):
                 raise ValueError("Only the Side camera is supported.")
             camera = "side"
-        self.cfg=copy.deepcopy(cfg);self.camera_request=camera;self.camera=None;self.mode=mode
+        self.cfg=copy.deepcopy(cfg);self.lane=self.cfg['analyze'].get('stream_lane','all');self.context_scene=None;self.last_refit_t=None;self.camera_request=camera;self.camera=None;self.mode=mode
         self.cfg['analyze'].setdefault('player',{})['player_count']=2 if mode=='singles' else 4
         self.summary_factory=summary_factory;self.label_assigner=label_assigner;self.models_factory=models_factory
         self.event_cfg=copy.deepcopy(self.cfg);self.summary=summary_factory();self.models=None;self.identity=None;self.votes=[];self.sample=-1;self.epoch=None
@@ -86,18 +101,19 @@ class FrameStreamAnalyzer:
             path=resolve(acfg['ball_model']);side=resolve(acfg.get('side_ball_model','models/ball_side_primary.pt'))
             if camera=='side' and acfg.get('prefer_side_ball_model',False) and side.is_file():path=side
             from .player_identity import PlayerIdentity
-            self.identity=PlayerIdentity(self.mode)
+            if self.lane!='ball':self.identity=PlayerIdentity(self.mode)
             from .model_pool import shared_models
             with shared_models():
-                self.models=(BallDetector(path,acfg['ball_imgsz'],acfg['ball_conf'],device,allow_generic=acfg.get('allow_generic_ball_model',False)),
-                         PoseTracker(acfg['pose_model'],acfg['pose_imgsz'],acfg['pose_conf'],device,view=self.view,**acfg['player']))
+                detector=(BallDetector(path,acfg['ball_imgsz'],acfg['ball_conf'],device,allow_generic=acfg.get('allow_generic_ball_model',False)) if self.lane!='scene' else _NoBall())
+                pose=(PoseTracker(acfg['pose_model'],acfg['pose_imgsz'],acfg['pose_conf'],device,view=self.view,**acfg['player']) if self.lane!='ball' else _NoPose())
+                self.models=(detector,pose)
         if not self.models_factory:self.models[0].configure_ball_search(acfg)
         if camera=='side' and acfg.get('ball_side_recovery',False):
             from .side_ball import SideBallRecovery
             self.models[0].side_recovery=SideBallRecovery()
         self.tracker=BallTracker(**acfg['tracker'])
-        self.primary=PrimaryViewGate(self.sample_fps,self.view,background_hold=acfg.get('court_background_hold',False)) if camera=='side' and acfg.get('side_primary_view_only',True) else None
-        self.near=NearCourtTracker(self.sample_fps,view=self.view,full_court=camera=='top' or acfg.get('side_court_scope','near')=='full',stabilize=acfg.get('side_court_stabilize',False),background_hold=acfg.get('court_background_hold',False))
+        self.primary=PrimaryViewGate(self.sample_fps,self.view,background_hold=acfg.get('court_background_hold',False)) if self.lane!='ball' and camera=='side' and acfg.get('side_primary_view_only',True) else None
+        self.near=NearCourtTracker(self.sample_fps,view=self.view,full_court=camera=='top' or acfg.get('side_court_scope','near')=='full',stabilize=acfg.get('side_court_stabilize',False),background_hold=acfg.get('court_background_hold',False),paint_refine=acfg.get('live_court_refine',False))
 
     def _reset_live_engine(self, reset_schedule=False):
         self.live_engine=None;self.engine_fps=None;self.engine_base=None;self.engine_segment+=1;self.engine_clock.clear();self.engine_events=[]
@@ -105,6 +121,7 @@ class FrameStreamAnalyzer:
         self.static_court=None;self.static_check_t=None;self.static_reference=None;self.cached_people=[];self.scene_corners=None
 
     def _reset_temporal(self):
+        self.context_scene=None;self.last_refit_t=None
         if self.identity:self.identity.reset_motion()
         self.visual_samples.clear();self.motion_samples.clear();self.raw.clear();self.people.clear();self.projections.clear();self.spans.clear();self.intervals.clear()
         self.previous_t=None;self.previous_small=None
@@ -142,6 +159,9 @@ class FrameStreamAnalyzer:
 
     def process(self,header,frame):
         tick=time.perf_counter();t=float(header['time']);source_fps=float(header['fps']);epoch=header['epoch']
+        packet=header.get('_ball_packet') if self.lane=='scene' else None
+        previous_sample=self.sample
+        if packet is not None:self.sample=packet['sample']-1
         if self.tracking_fps is None:self.tracking_fps=source_fps
         if epoch==self.epoch and self.previous_t is not None and t<=self.previous_t:
             return dict(type='frame_result',sequence=header['sequence'],epoch=epoch,ignored=True)
@@ -157,6 +177,8 @@ class FrameStreamAnalyzer:
             self.intervals.append(gap)
             self.sample_fps=min(source_fps,max(5.,1/float(np.median(self.intervals))))
         self.clock[f]=dict(time=t,frame=round(t*source_fps));self.previous_t=t
+        if packet is not None:
+            self.sample_fps=packet['sample_fps'];self.clock.update(packet['clock'])
         self.max_seen_time=max(self.max_seen_time,t)
         if self.camera is None:
             if self.camera_request in ('top','side'):camera=self.camera_request
@@ -168,6 +190,12 @@ class FrameStreamAnalyzer:
         small=cv2.cvtColor(cv2.resize(frame,(64,36)),cv2.COLOR_BGR2GRAY).astype(float)
         cut=self.previous_small is not None and np.abs(small-self.previous_small).mean()>20
         self.previous_small=small
+        if self.lane=='ball':
+            context=header.get('_scene_context') or {}
+            if context.get('epoch')!=epoch:context={}
+            scene=context.get('scene_id')
+            if self.context_scene is not None and scene is not None and scene!=self.context_scene:cut=True
+            if scene is not None:self.context_scene=scene
         if cut:self._reset_live_engine()
         if cut and self.identity:self.identity.reset_motion()
         if cut and self.models:
@@ -188,8 +216,10 @@ class FrameStreamAnalyzer:
                     if check.get('verified') or check.get('reason')=='camera_moved_too_far':
                         self.near.reset_geometry();self.primary.reference=None;self._reset_live_engine();cut=True
 
+        refit_due=self.static_court is not None and (self.last_refit_t is None or t-self.last_refit_t>=float(acfg.get('live_court_refit_s',.75)))
+        if refit_due:self.last_refit_t=t
         accepted=self.camera is not None
-        if self.primary is not None and self.static_court is not None:
+        if self.primary is not None and self.static_court is not None and not refit_due:
             self.primary.changed=False;self.primary.accepted=True;self.primary.reason='static_camera_hold';self.primary.last_good=f;self.primary.previous=small
         elif self.primary is not None:
             self.primary.fps=self.sample_fps;self.primary.interval=max(1,round(self.sample_fps*(float(self.cfg['analyze'].get('stream_court_interval_s',.25)) if self.near.stabilize else .5)))
@@ -212,12 +242,13 @@ class FrameStreamAnalyzer:
         if detect_ball:
             detector,pose=self.models[:2]
             self.near.interval=self.primary.interval if self.near.stabilize and self.primary is not None else max(1,round(self.sample_fps*.5))
-            if not accepted:snapshot=None
-            elif multi and self.static_court is not None:snapshot=self.static_court
+            if self.lane=='ball':snapshot=context.get('projection') if t-context.get('time',t)<=2. else None
+            elif not accepted:snapshot=None
+            elif multi and self.static_court is not None and not refit_due:snapshot=self.static_court
             elif self.primary is not None and self.primary.last_check==f:
                 snapshot,_=self.near.update(f,frame,detected=self.primary.detected)
             else:snapshot,_=self.near.update(f,frame)
-            if multi and accepted and snapshot and not snapshot.get('geometry_held') and self.static_court is None and self.primary is not None and self.primary.background is not None and self.primary.background.descriptors is not None:
+            if multi and accepted and snapshot and not snapshot.get('geometry_held') and self.primary is not None and self.primary.background is not None and self.primary.background.descriptors is not None:
                 # Use the existing stabilizer's fresh polygon; verify reference
                 # before holding. Do not treat an unverified hold as a valid court.
                 if self.primary.background.set_reference(frame,snapshot['corners']):
@@ -242,7 +273,9 @@ class FrameStreamAnalyzer:
             refresh_ball=force_models or self.last_full_ball_t is None or t-self.last_full_ball_t>=float(acfg.get('stream_full_ball_interval_s',.25)) or self.camera=='side' and self.tracker.kf is None
             bounded=realtime and callable(getattr(type(detector),'realtime_frame',None))
             scheduled=multi and callable(getattr(type(detector),'scheduled_live_frame',None))
-            if multi:
+            if packet is not None:
+                dets=packet['detections']
+            elif multi:
                 if self.live_engine is None:
                     # Source-frame clock stays fixed for the session. Keep the
                     # integer frame indices required by the supplied fitter.
@@ -257,7 +290,9 @@ class FrameStreamAnalyzer:
                 polygon=snapshot.get('corners') if snapshot else self.static_court.get('corners') if self.static_court else None
                 base=_court_weight_fn(polygon);self.live_engine.cw=(lambda x,y:1. if base(x,y)>=1. else .10) if polygon is not None else base
                 now=time.perf_counter();interval=float(acfg.get('live_full_ball_interval_s',.25))
-                global_due=self.last_global_wall is None or (now-self.last_global_wall>=interval and t-self.last_global_source>=interval and f-self.last_global_sample>=3)
+                main=next((tr for tr in self.live_engine.tracker.tracks if tr.id==self.live_engine.main_id and not tr.dead),None)
+                lost=main is None or main.misses>=2
+                global_due=(lost and (self.last_global_sample is None or f-self.last_global_sample>=2)) or self.last_global_wall is None or (now-self.last_global_wall>=interval and t-self.last_global_source>=interval and f-self.last_global_sample>=3)
                 if scheduled:
                     dets=detector.scheduled_live_frame(frame,self.live_engine,global_due=global_due,corners=polygon,roi_imgsz=int(acfg.get('live_roi_imgsz',512)),frame_gap=engine_gap)
                     if global_due:self.last_global_wall=now;self.last_global_source=t;self.last_global_sample=f;self.global_passes+=1
@@ -271,9 +306,12 @@ class FrameStreamAnalyzer:
                 dets=detector.stream_frame(frame,self.tracker,force_full=refresh_ball)
                 if detector.live_ball_path=='full_frame':self.last_full_ball_t=t
             else:dets=detector(frame)
-            if not multi and not bounded and (acfg.get('ball_local_recovery',True) or acfg.get('ball_model_roi_recovery',False)):dets.extend(detector.recover(frame,self.tracker,dets))
+            if packet is None and not multi and not bounded and (acfg.get('ball_local_recovery',True) or acfg.get('ball_model_roi_recovery',False)):dets.extend(detector.recover(frame,self.tracker,dets))
             self.ball_candidate_count=len(dets);self.ball_candidate_frames+=int(bool(dets))
-            if multi:
+            if packet is not None:
+                point=dict(packet['point']) if packet['point'] else None
+                self.engine_events=packet['engine_events'];self.raw=deque(dict(p) for p in packet['raw'])
+            elif multi:
                 self.engine_clock[engine_f]=f
                 # Supply only already observed poses; never read a future frame.
                 pose_history={k:self.people[v] for k,v in self.engine_clock.items() if v in self.people and engine_f-k<=max(12,round(self.engine_fps*1.6))}
@@ -302,10 +340,30 @@ class FrameStreamAnalyzer:
                 if point.get('state')=='det' and callable(getattr(type(detector),'radius_at',None)):
                     point['radius_px']=detector.radius_at([point['x'],point['y']])
                 point['f']=f;point['t']=t
-                if accepted and (not multi or point.get('state')=='det'):
-                    if not multi and not sparse and not cut and not (self.primary and self.primary.changed):
+                if packet is None and accepted and (not multi or point.get('state')=='det'):
+                    if (not multi or self.lane=='ball') and not sparse and not cut and not (self.primary and self.primary.changed):
                         self.raw.extend(anchored_pixel_samples(header.get('ball_pixels'),self.raw[-1] if self.raw else None,point))
                     self.raw.append(point)
+            if self.lane=='ball':
+                keep_after=t-7.
+                while self.raw and self.raw[0]['t']<keep_after:self.raw.popleft()
+                self.clock={k:v for k,v in self.clock.items() if v['time']>=keep_after}
+                annotation=dict(frame=round(t*source_fps),time=t,fps=source_fps,sample_fps=self.sample_fps,
+                    transport='frames',live_v2=multi,ball_independent=True,
+                    ball=[point['x'],point['y']] if point else None,
+                    ball_state=point.get('state') if point else None,ball_seg=point.get('seg') if point else None,
+                    ball_radius_px=point.get('radius_px') if point else None,
+                    primary_view=context.get('primary_view'))
+                if snapshot is not None:annotation.update(court_corners=snapshot['corners'],court_time=context.get('time'))
+                return dict(type='frame_result',lane='ball',epoch=epoch,sequence=header['sequence'],annotation=annotation,
+                    source_time=t,source_fps=source_fps,frame_processing_ms=round((time.perf_counter()-tick)*1000,1),
+                    received_fps=round(1/float(np.median(self.intervals)),2) if self.intervals else 0,
+                    coverage_limited=sparse or self.sample_fps<source_fps*.6,
+                    ball_diagnostics=dict(received_frames=self.frames_seen,candidate_frames=self.ball_candidate_frames,
+                        measured_frames=self.ball_measured_frames,candidates=self.ball_candidate_count,
+                        global_passes=self.global_passes,roi_passes=self.roi_passes,search_passes=self.search_passes),
+                    _scene_packet=dict(sample=f,sample_fps=self.sample_fps,point=point,detections=dets,
+                        raw=list(self.raw),clock=dict(self.clock),engine_events=list(self.engine_events)))
             if accepted and self.cfg['analyze'].get('verify_ground_contacts',True):
                 from .ground_contact import ball_shadow,ball_blur_axis
                 self.motion_samples[f]=ball_blur_axis(frame,[point['x'],point['y']]) if point and point.get('state')=='det' else None
@@ -343,7 +401,7 @@ class FrameStreamAnalyzer:
                     self.heat[min(23,int(xy[0]*24)),min(52,int(xy[1]*53))]+=1
             # Scene identity changes at gaps; keep it until the next break.
             if accepted:
-                if not self.spans or self.spans[-1]['end']!=f-1 or sparse or cut or (self.primary and self.primary.changed):
+                if not self.spans or self.spans[-1]['end']!=(previous_sample if packet is not None else f-1) or sparse or cut or (self.primary and self.primary.changed):
                     self.spans.append(dict(start=f,end=f,scene_id=f))
                 else:self.spans[-1]['end']=f
         else:self.projections[f]=None
@@ -352,7 +410,7 @@ class FrameStreamAnalyzer:
         self.event_cfg['analyze']['events']['bounce_win']=max(2,round(self.sample_fps*.10))
         # Keep every observed ball sample, but don't rerun the full rolling
         # event window on every high-rate inference tick.
-        if not (realtime or multi) or self.last_summary_t is None or cut or sparse or (self.primary and self.primary.changed) or t-self.last_summary_t>=.10:
+        if not (realtime or multi) or self.last_summary_t is None or cut or sparse or (self.primary and self.primary.changed) or t-self.last_summary_t>=float(acfg.get('stream_summary_interval_s',.30 if self.lane=='scene' else .10)):
             self.summary.update(self.raw,self.people,f,self.sample_fps,None,self.view if self.camera else 'side',self.event_cfg,self.labels,self.tracked,
                                 self.projections,self.spans,mode=self.mode,frame_times={k:v['time'] for k,v in self.clock.items()},visual_samples=self.visual_samples,motion_samples=self.motion_samples,**({'engine_candidates':self.engine_events} if multi else {}))
             self.last_summary_t=t
@@ -367,7 +425,7 @@ class FrameStreamAnalyzer:
                         transport='frames',frame_index_is_estimated=True,view=self.view if self.camera else None,players=public_people,
                         ball=[point['x'],point['y']] if point and point.get('state') in ('det','pred') else None,
                         court_corners=(self.projections.get(f) or {}).get('corners'),
-                        court_held=bool((self.projections.get(f) or {}).get('geometry_held')),
+                        court_time=t,court_held=bool((self.projections.get(f) or {}).get('geometry_held')),
                         court_background_verified=bool((self.projections.get(f) or {}).get('background_verified')),
                         ball_state=point.get('state') if point else None,ball_seg=point.get('seg') if point else None,
                         ball_radius_px=point.get('radius_px') if point else None,
@@ -382,7 +440,7 @@ class FrameStreamAnalyzer:
                 if key<cut:del collection[key]
         self.spans=[s for s in self.spans if s['end']>=cut]
         elapsed=time.perf_counter()-tick
-        return dict(type='frame_result',epoch=epoch,sequence=header['sequence'],annotation=annotation,events_delta=added,provisional_events=preview,
+        return dict(_scene_context=dict(epoch=epoch,time=t,projection=self.projections.get(f),primary_view=self.primary.status() if self.primary else None,scene_id=self.primary.scene_id if self.primary else 0),type='frame_result',epoch=epoch,sequence=header['sequence'],annotation=annotation,events_delta=added,provisional_events=preview,
                     effective_camera=self.camera,source_time=t,source_fps=source_fps,sample_fps=self.sample_fps,
                     frame_processing_ms=round(elapsed*1000,1),received_fps=round(1/float(np.median(self.intervals)),2) if self.intervals else 0,coverage_limited=sparse or self.sample_fps<source_fps*.6,
                     ball_diagnostics=dict(received_frames=self.frames_seen,candidate_frames=self.ball_candidate_frames,measured_frames=self.ball_measured_frames,candidates=self.ball_candidate_count,court_rejected_frames=self.court_rejected_frames,global_passes=self.global_passes,roi_passes=self.roi_passes,search_passes=self.search_passes,static_camera_hold=self.static_court is not None),

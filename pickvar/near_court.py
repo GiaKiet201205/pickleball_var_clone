@@ -13,7 +13,7 @@ _UNSET=object()
 
 
 class NearCourtTracker:
-    def __init__(self,fps,manual=None,view='side',full_court=False,stabilize=False,background_hold=False):
+    def __init__(self,fps,manual=None,view='side',full_court=False,stabilize=False,background_hold=False,paint_refine=False):
         self.interval=max(5,round(fps*.5))
         self.manual=manual
         self.history={}
@@ -33,6 +33,9 @@ class NearCourtTracker:
         self.stability_state='acquiring' if self.stabilize else 'legacy'
         self.rejected_updates=0
         self.background=BackgroundAnchor() if background_hold and self.stabilize else None
+        self.paint_refine=paint_refine
+        self._weak_paint=0
+        self._replacement_samples=[]
 
     def reset_geometry(self):
         """Clear the lock at a scene/seek boundary, but retain historical snapshots."""
@@ -47,6 +50,7 @@ class NearCourtTracker:
         self._geometry_epoch+=1
         self.stability_state='acquiring' if self.stabilize else 'legacy'
         if self.background is not None:self.background.reset()
+        self._weak_paint=0;self._replacement_samples=[]
 
     def _anchor_paint_support(self, frame):
         """Check the near painted lines locally, not an arbitrary new quadrilateral."""
@@ -92,6 +96,27 @@ class NearCourtTracker:
             self.stability_state='rejected'
             self.rejected_updates+=1
             return None
+        scorer=None
+        previous_corners=self._stable_corners.copy() if self._stable_corners is not None else None
+        previous_anchor=self._anchor.copy() if self._anchor is not None else None
+        if self.paint_refine:
+            from .court_alignment import CourtPaintScore
+            scorer=CourtPaintScore(frame)
+            corners,paint_score=scorer.refine(corners)
+            if self._anchor is None and paint_score<.55:
+                self.stability_state='acquiring'
+                return None
+            if self._stable_corners is not None:
+                previous_score=scorer.score(self._stable_corners)
+                self._weak_paint=self._weak_paint+1 if previous_score<.55 else 0
+                if paint_score>=.75 and paint_score>previous_score+.10:
+                    self._replacement_samples.append(corners.copy())
+                    self._replacement_samples=self._replacement_samples[-3:]
+                    if self._weak_paint>=3 and len(self._replacement_samples)==3 and all(
+                            np.linalg.norm(p-corners,axis=1).max()<.015*diag for p in self._replacement_samples):
+                        self._anchor=corners.copy();self._stable_corners=corners.copy();self._samples=[corners.copy()]
+                        self._weak_paint=0;self._replacement_samples=[]
+                else:self._replacement_samples=[]
         def delta(a,b):
             return float(np.linalg.norm(a-b,axis=1).max())
         if self._anchor is None:
@@ -106,7 +131,8 @@ class NearCourtTracker:
             if not groups:
                 self.stability_state='acquiring'
                 return None
-            group=min(groups,key=lambda g:sum(delta(a,b) for a,b in combinations(g,2)))
+            group=min(groups,key=lambda g:(-sum(scorer.score(p) for p in g) if scorer else 0.,
+                                          sum(delta(a,b) for a,b in combinations(g,2))))
             self._samples=list(group)
             self._anchor=np.median(self._samples,axis=0).astype(np.float32)
             self._pending_samples=[]
@@ -121,6 +147,12 @@ class NearCourtTracker:
             median=np.median(self._samples,axis=0).astype(np.float32)
             if delta(median,self._stable_corners)>.0025*diag:
                 self._stable_corners=(.75*self._stable_corners+.25*median).astype(np.float32)
+        if scorer is not None:
+            refined,score=scorer.refine(self._stable_corners)
+            if score>scorer.score(self._stable_corners)+.008:
+                self._stable_corners=refined;self._anchor=refined.copy();self._samples=[refined.copy()]
+            if previous_corners is not None and scorer.score(self._stable_corners)<scorer.score(previous_corners)+.008:
+                self._stable_corners=previous_corners;self._anchor=previous_anchor
         self.stability_state='locked'
         spread=max(delta(p,self._stable_corners) for p in self._samples)
         residual=delta(corners,self._stable_corners)

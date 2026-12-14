@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import tempfile
+import copy
 import time
 import math
 import threading
@@ -39,6 +40,7 @@ app.add_middleware(
 )
 
 _live_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='pickvar-live')
+_scene_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='pickvar-scene')
 
 
 async def run_in_threadpool(func,*args,**kwargs):
@@ -54,7 +56,9 @@ async def run_in_threadpool(func,*args,**kwargs):
 @app.on_event('startup')
 async def prepare_live_inference():
     from pickvar.model_pool import warm_live_models
-    await run_in_threadpool(warm_live_models,load_config())
+    cfg=load_config();loop=asyncio.get_running_loop()
+    await asyncio.gather(run_in_threadpool(warm_live_models,cfg,'ball'),
+                         loop.run_in_executor(_scene_executor,partial(warm_live_models,cfg,'scene')))
 
 
 _jobs: dict[str, dict] = {}
@@ -1000,20 +1004,66 @@ async def live_frames(websocket: WebSocket):
                     stream_pose_interval_s=float(acfg.get('live_pose_interval_s',.35)),
                     stream_court_interval_s=float(acfg.get('live_court_interval_s',.5)),
                     stream_full_ball_interval_s=float(acfg.get('live_full_ball_interval_s',.25)))
-        session=FrameStreamAnalyzer(cfg,camera,mode,LiveEventSummary,labels)
-        await websocket.send_json(dict(type='ready',transport='frames',id=uuid.uuid4().hex))
-        while True:
-            message=await websocket.receive()
-            if message['type']=='websocket.disconnect':break
-            if message.get('text') is not None:
-                continue
-            if message.get('bytes') is None:continue
-            try:
-                header,frame=await run_in_threadpool(decode_frame_packet,message['bytes'])
-                result=await run_in_threadpool(session.process,header,frame)
-                await websocket.send_json(result)
-            except ValueError as error:
-                await websocket.send_json(dict(type='error',message=str(error)))
+        ball_cfg=copy.deepcopy(cfg);ball_cfg['analyze']['stream_lane']='ball'
+        scene_cfg=copy.deepcopy(cfg);scene_cfg['analyze']['stream_lane']='scene'
+        scene_cfg['analyze']['stream_summary_interval_s']=.3
+        session=FrameStreamAnalyzer(ball_cfg,camera,mode,LiveEventSummary,labels)
+        scene=FrameStreamAnalyzer(scene_cfg,camera,mode,LiveEventSummary,labels)
+        send_lock=asyncio.Lock();scene_ready=asyncio.Event()
+        pending=None;context=None;current_epoch=None;last_snapshot=None;last_snapshot_epoch=None
+        async def send(data):
+            async with send_lock:await websocket.send_json(data)
+        async def scene_worker():
+            nonlocal pending,context,last_snapshot,last_snapshot_epoch
+            loop=asyncio.get_running_loop();last_scene_start=None
+            while True:
+                await scene_ready.wait()
+                if last_scene_start is not None:
+                    await asyncio.sleep(max(0.,float(acfg.get('live_scene_interval_s',.10))-(time.perf_counter()-last_scene_start)))
+                scene_ready.clear();last_scene_start=time.perf_counter()
+                work=pending;pending=None
+                if work is None:continue
+                header,frame=work
+                try:
+                    result=await loop.run_in_executor(_scene_executor,partial(scene.process,header,frame))
+                    if header['epoch']!=current_epoch:continue
+                    context=result.pop('_scene_context',None)
+                    result['type']='scene_result';result['lane']='scene'
+                    result.pop('ball_diagnostics',None)
+                    annotation=result.get('annotation',{})
+                    for key in list(annotation):
+                        if key.startswith('ball') or key=='live_v2':annotation.pop(key)
+                    now=time.perf_counter()
+                    if last_snapshot_epoch==current_epoch and last_snapshot is not None and now-last_snapshot<1.:
+                        result.pop('snapshot',None)
+                    else:last_snapshot=now;last_snapshot_epoch=current_epoch
+                    await send(result)
+                except Exception as error:
+                    await send(dict(type='scene_error',epoch=header['epoch'],message=str(error)))
+        worker=asyncio.create_task(scene_worker())
+        try:
+            await send(dict(type='ready',transport='frames',id=uuid.uuid4().hex,split_lanes=True))
+            while True:
+                message=await websocket.receive()
+                if message['type']=='websocket.disconnect':break
+                if message.get('bytes') is None:continue
+                try:
+                    header,frame=await run_in_threadpool(decode_frame_packet,message['bytes'])
+                    current_epoch=header['epoch']
+                    header['_scene_context']=context if context and context.get('epoch')==current_epoch else None
+                    result=await run_in_threadpool(session.process,header,frame)
+                    packet=result.pop('_scene_packet',None)
+                    result.pop('_scene_context',None)
+                    await send(result)
+                    if packet is not None and not result.get('ignored'):
+                        pending=(dict(header,_ball_packet=packet),frame)
+                        scene_ready.set()
+                except ValueError as error:
+                    await send(dict(type='error',message=str(error)))
+        finally:
+            worker.cancel()
+            try:await worker
+            except asyncio.CancelledError:pass
     except WebSocketDisconnect:
         pass
     except Exception as error:

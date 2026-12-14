@@ -57,9 +57,9 @@ class LiveV2IntegrationTests(unittest.TestCase):
              patch('pickvar.streaming.time.perf_counter',side_effect=iter(range(1000))):
             for i in range(7):
                 result=engine.process(dict(time=i*.3,fps=30,epoch=0,sequence=i+1),frame)
-        self.assertEqual(detector.calls,[True,False,False,True,False,False,True])
-        self.assertEqual(result['ball_diagnostics']['global_passes'],3)
-        self.assertEqual(result['ball_diagnostics']['search_passes'],4)
+        self.assertEqual(detector.calls,[True,False,True,False,True,False,True])
+        self.assertEqual(result['ball_diagnostics']['global_passes'],4)
+        self.assertEqual(result['ball_diagnostics']['search_passes'],3)
 
 
 if __name__=='__main__':unittest.main()

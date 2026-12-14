@@ -56,7 +56,7 @@ def load_yolo(path):
         return _models[key]
 
 
-def warm_live_models(cfg):
+def warm_live_models(cfg,lane=None):
     """Load GPU kernels at server startup; no user's video is opened."""
     import cv2
     import numpy as np
@@ -73,6 +73,8 @@ def warm_live_models(cfg):
            (a['player'].get('person_model','yolo11m.pt'),a['player'].get('person_imgsz',960)),
            (a['player'].get('top_player_model','models/player_top_best.pt'),a['player'].get('top_imgsz',640)),
            (a['pose_model'],a['pose_imgsz']),(a['paddle_model'],a['paddle_imgsz'])]
+    if lane=='ball':specs=specs[:2]
+    elif lane=='scene':specs=specs[2:]
     with shared_models():
         for path,size in specs:
             path=resolve(path)

@@ -105,7 +105,10 @@ analyze:
   live_ball_tile_imgsz: 960 # legacy fallback
   live_pose_imgsz: 640
   live_pose_interval_s: 0.50
+  live_scene_interval_s: 0.10 # Tối đa 10 Hz, hộp thư cảnh chỉ giữ frame mới nhất
   live_court_interval_s: 0.50
+  live_court_refine: true # Chấm độ khít vạch và sửa neo sai, chạy trên lane cảnh
+  live_court_refit_s: 0.75
   live_static_check_s: 1.0
   live_track_gap_s: 0.65
   live_full_ball_interval_s: 0.25

@@ -10,7 +10,7 @@ export function packFrame(header,jpeg) {
 export function upsertAnnotation(items,item) {
   let lo=0,hi=items.length;
   while(lo<hi){const mid=(lo+hi)>>>1;if(items[mid].time<item.time-1e-5)lo=mid+1;else hi=mid;}
-  const next=items.slice();if(next[lo] && Math.abs(next[lo].time-item.time)<1e-5)next[lo]=item;else next.splice(lo,0,item);
+  const next=items.slice();if(next[lo] && Math.abs(next[lo].time-item.time)<1e-5)next[lo]=(item.epoch!=null && next[lo].epoch!=null && item.epoch!==next[lo].epoch) ? item : {...next[lo],...item};else next.splice(lo,0,item);
   return next;
 }
 export function mergeStreamEvents(committed,delta,preview) {
@@ -44,6 +44,11 @@ export class FrameStreamClient {
       let message;try{message=JSON.parse(event.data);}catch{return;}
       if(message.type==='ready'){this.ready=true;this.onStatus({state:'ready',id:message.id});return;}
       if(message.type==='error'){this.pending.clear();this.queued=null;this.busy=false;this.onStatus({state:'error',message:message.message});return;}
+      if(message.type==='scene_result'){
+        if(message.epoch===this.epoch && !message.ignored)this.onResult(message);
+        return;
+      }
+      if(message.type==='scene_error'){this.onStatus({state:'scene_error',message:message.message});return;}
       if(message.type==='frame_result'){
         const sentAt=this.pending.get(message.sequence);this.pending.delete(message.sequence);
         this.busy=this.pending.size+this.encoding>=this.maxInFlight;
