@@ -99,6 +99,57 @@ function EmptyCourt() {
   );
 }
 
+function projectCourtMarkings(corners) {
+  if (!Array.isArray(corners) || corners.length !== 4 ||
+      corners.some(p => !Array.isArray(p) || p.length !== 2 || !p.every(Number.isFinite))) return null;
+  // Detector order: far-left, far-right, near-right, near-left.
+  const [a,b,c,d]=corners;
+  const cross=(p,q,r)=>(q[0]-p[0])*(r[1]-q[1])-(q[1]-p[1])*(r[0]-q[0]);
+  const turns=corners.map((p,i)=>cross(p,corners[(i+1)%4],corners[(i+2)%4]));
+  if (!turns.every(v=>v>1e-6) && !turns.every(v=>v< -1e-6)) return null;
+  // Unit court -> image homography, not linear interpolation of screen edges.
+  const dx1=b[0]-c[0],dx2=d[0]-c[0],dx3=a[0]-b[0]+c[0]-d[0];
+  const dy1=b[1]-c[1],dy2=d[1]-c[1],dy3=a[1]-b[1]+c[1]-d[1];
+  const det=dx1*dy2-dx2*dy1;
+  if (Math.abs(det)<1e-8) return null;
+  const g=(dx3*dy2-dx2*dy3)/det,h=(dx1*dy3-dx3*dy1)/det;
+  if (![1+g,1+h,1+g+h].every(v=>Number.isFinite(v)&&v>1e-8)) return null;
+  const project=(u,v)=>{
+    const w=1+g*u+h*v;
+    return [(a[0]+(b[0]*(1+g)-a[0])*u+(d[0]*(1+h)-a[0])*v)/w,
+            (a[1]+(b[1]*(1+g)-a[1])*u+(d[1]*(1+h)-a[1])*v)/w];
+  };
+  // 15 feet from each baseline: 22-foot half court minus 7-foot kitchen.
+  const far=15/44,near=29/44;
+  const model=[
+    [[0,0],[1,0]],[[1,0],[1,1]],[[1,1],[0,1]],[[0,1],[0,0]],
+    [[0,far],[1,far]],[[0,near],[1,near]],
+    [[.5,0],[.5,far]],[[.5,near],[.5,1]]
+  ];
+  return {segments:model.map(s=>s.map(([u,v])=>project(u,v))),
+          nodes:[0,far,near,1].flatMap(v=>[0,.5,1].map(u=>project(u,v)))};
+}
+
+function drawCourtMarkings(context,corners,fit,offsetX,offsetY,ratio) {
+  const marking=projectCourtMarkings(corners);
+  if (!marking) return;
+  const screen=([x,y])=>[offsetX+x*fit,offsetY+y*fit];
+  context.save();
+  context.lineCap='round';context.lineJoin='round';context.setLineDash([]);
+  context.beginPath();
+  for (const [a,b] of marking.segments) {
+    context.moveTo(...screen(a));context.lineTo(...screen(b));
+  }
+  context.strokeStyle='rgba(25,29,20,.5)';context.lineWidth=3*ratio;context.stroke();
+  context.strokeStyle='rgba(255,225,66,.95)';context.lineWidth=1.7*ratio;context.stroke();
+  for (const point of marking.nodes) {
+    context.beginPath();context.arc(...screen(point),2.5*ratio,0,Math.PI*2);
+    context.fillStyle='rgba(255,255,255,.95)';context.fill();
+    context.strokeStyle='rgba(90,82,20,.7)';context.lineWidth=.7*ratio;context.stroke();
+  }
+  context.restore();
+}
+
 function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentTime, lineCalls = [], touchEvents = [], live = false, pixelTracker = null) {
   if (!canvas || !video || !video.videoWidth || !video.videoHeight) return;
   const rect = canvas.getBoundingClientRect();
@@ -122,11 +173,7 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
   const offsetX = (width - video.videoWidth * fit) / 2;
   const offsetY = (height - video.videoHeight * fit) / 2;
   if (courtAnnotation?.court_corners?.length===4) {
-    context.save();
-    context.beginPath();courtAnnotation.court_corners.forEach(([x,y],i)=>{const px=offsetX+x*fit,py=offsetY+y*fit;i?context.lineTo(px,py):context.moveTo(px,py);});
-    context.closePath();context.strokeStyle='rgba(63,219,255,.9)';
-    context.setLineDash([]);
-    context.lineWidth=2*ratio;context.stroke();context.restore();
+    drawCourtMarkings(context,courtAnnotation.court_corners,fit,offsetX,offsetY,ratio);
   }
   for (const player of peopleAnnotation?.players || []) {
     const [x1, y1, x2, y2] = player.bbox;
