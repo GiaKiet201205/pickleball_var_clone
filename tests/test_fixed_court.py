@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock,patch
 import numpy as np
 from pickvar.fixed_court import FixedCourtLock
 from pickvar.court_detection import DetectedCourt
@@ -74,6 +74,42 @@ class FixedCourtTests(unittest.TestCase):
         self.assertTrue(changed)
         self.assertEqual(detect.call_count,count)
         self.assertFalse(lock.status()['locked'])
+
+
+class FixedCourtStreamingTests(unittest.TestCase):
+    def test_ball_starts_only_after_lock_and_old_court_detectors_are_never_called(self):
+        from pickvar.streaming import FrameStreamAnalyzer
+        from pickvar.config import load_config
+        from backend.app.main import LiveEventSummary
+        cfg=load_config()
+        cfg['analyze'].update(stream_fixed_court=True,live_court_warmup_s=1.,
+            live_court_stable_s=1.,stream_court_interval_s=.5,live_camera_guard_s=0.,
+            ball_local_recovery=False,ball_model_roi_recovery=False)
+        ball=MagicMock(return_value=[(600.,350.,.9)])
+        pose=MagicMock(return_value=[])
+        pose.track.return_value=[]
+        engine=FrameStreamAnalyzer(cfg,'side','doubles',LiveEventSummary,lambda *args:{},
+                                   lambda _: (ball,pose))
+        frame=np.zeros((720,1280,3),np.uint8)
+        def process(t):
+            return engine.process(dict(time=t,fps=30,epoch=0,sequence=round(t*30)+1),frame)
+        with patch('pickvar.fixed_court.detect_court_from_lines',return_value=court()) as detect, \
+             patch('pickvar.near_court.NearCourtTracker.update',side_effect=AssertionError('legacy court update forbidden')), \
+             patch('pickvar.primary_view.PrimaryViewGate.update',side_effect=AssertionError('legacy view detection forbidden')):
+            for t in (0,.25,.5,.75):
+                out=process(t)
+                self.assertFalse(out['near_court_status']['locked'])
+            self.assertEqual(ball.call_count,0)
+            self.assertEqual(pose.call_count,0)
+            first=process(1.)
+            self.assertTrue(first['near_court_status']['locked'])
+            frozen=first['annotation']['court_corners']
+            count=detect.call_count
+            for t in (1.1,1.2,1.3,1.4):
+                out=process(t)
+                self.assertEqual(out['annotation']['court_corners'],frozen)
+            self.assertEqual(detect.call_count,count)
+            self.assertEqual(ball.call_count,5)
 
 
 if __name__=='__main__':unittest.main()
