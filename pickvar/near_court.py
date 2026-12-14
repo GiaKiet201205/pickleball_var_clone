@@ -290,10 +290,7 @@ def apply_near_half_calls(events,players,projections,fps,cfg,automatic=False):
         # only across fresh, consistent observations; refuse abrupt changes.
         if index+1<len(keys) and keys[index]<f<keys[index+1]:
             following=snapshots[keys[index+1]]
-            # A locked court already has its final homography. Never refit it
-            # at fractional bounce timestamps; reuse the exact frozen H.
-            same_lock=bool(snapshot.get('court_locked') and following and following.get('court_locked') and snapshot.get('geometry_epoch')==following.get('geometry_epoch'))
-            if not same_lock and following and snapshot.get('corners') and following.get('corners') and keys[index+1]-keys[index]<=fps:
+            if following and snapshot.get('corners') and following.get('corners') and keys[index+1]-keys[index]<=fps:
                 if (snapshot.get('orientation')!=following.get('orientation')
                         or (snapshot.get('geometry_stabilized') and
                             (following.get('geometry_held') or snapshot.get('geometry_epoch')!=following.get('geometry_epoch')))):

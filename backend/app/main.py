@@ -983,7 +983,7 @@ async def live_frames(websocket: WebSocket):
         # Physical camera sessions retain the configured live scope.
         # Fast live profile only. The offline V8.2 job keeps its original sizes.
         acfg=cfg['analyze']
-        acfg.update(side_court_scope='full',stream_realtime=True,stream_fixed_court=bool(acfg.get('live_fixed_court',True)),
+        acfg.update(side_court_scope='full',stream_realtime=True,
                     ball_imgsz=int(acfg.get('live_ball_imgsz',1280)),
                     ball_tile_imgsz=int(acfg.get('live_ball_tile_imgsz',768)),
                     pose_imgsz=int(acfg.get('live_pose_imgsz',640)),

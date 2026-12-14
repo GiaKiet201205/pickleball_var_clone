@@ -129,7 +129,7 @@ export function courtAnnotationAt(annotations,time) {
   while(lo<hi){const mid=(lo+hi)>>>1;if(annotations[mid].time<=time+1e-5)lo=mid+1;else hi=mid;}
   const item=annotations[lo-1];
   if(!item || item.primary_view?.accepted===false || item.court_corners?.length!==4)return null;
-  return time-item.time<=(item.court_locked ? 2 : .65) ? item : null;
+  return time-item.time<=.65 ? item : null;
 }
 
 export function peopleAnnotationAt(annotations,time) {

@@ -103,13 +103,6 @@ analyze:
   live_pose_interval_s: 0.35
   live_court_interval_s: 0.50
   live_full_ball_interval_s: 0.35
-  # Before the match, calibrate full court once, then reuse the same H/corners.
-  live_fixed_court: true
-  live_court_warmup_s: 20.0  # video/source seconds; set 30 or 60 for longer preparation
-  live_court_stable_s: 5.0  # consecutive consistent observations before locking
-  live_court_min_quality: 0.72
-  live_court_tolerance: 0.006 # maximum corner spread as fraction of image diagonal
-  live_camera_guard_s: 4.0 # lightweight background check; 0 disables, no court refit
   player:
     person_model: yolo11s.pt # nhẹ hơn; người không phải mục tiêu chính
     person_imgsz: 640

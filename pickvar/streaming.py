@@ -12,7 +12,6 @@ from .camera_view import camera_from_frame
 from .detectors import BallDetector,PoseTracker
 from .tracker import BallTracker
 from .near_court import NearCourtTracker
-from .fixed_court import FixedCourtLock
 from .primary_view import PrimaryViewGate
 from .court import COURT_W,COURT_L
 
@@ -68,7 +67,7 @@ class FrameStreamAnalyzer:
         self.previous_t=None;self.last_full_ball_t=None;self.last_people_t=None;self.last_people_full_t=None;self.last_summary_t=None;self.tracking_fps=None;self.previous_shape=None;self.clock={};self.visual_samples={};self.motion_samples={};self.raw=deque();self.people={};self.projections={};self.spans=[]
         self.labels={};self.tracked=Counter();self.events=[];self.event_cursor=0;self.heat=Counter()
         self.intervals=deque(maxlen=20);self.sample_fps=30.;self.started=time.perf_counter();self.frames_seen=0
-        self.max_seen_time=-1.;self.review_until=-1.;self.primary=None;self.near=None;self.fixed_court=None;self.previous_small=None
+        self.max_seen_time=-1.;self.review_until=-1.;self.primary=None;self.near=None;self.previous_small=None
 
     def _configure(self,camera):
         self.camera=camera;self.view='topdown' if camera=='top' else 'side'
@@ -94,20 +93,11 @@ class FrameStreamAnalyzer:
         self.tracker=BallTracker(**acfg['tracker'])
         self.primary=PrimaryViewGate(self.sample_fps,self.view,background_hold=acfg.get('court_background_hold',False)) if camera=='side' and acfg.get('side_primary_view_only',True) else None
         self.near=NearCourtTracker(self.sample_fps,view=self.view,full_court=camera=='top' or acfg.get('side_court_scope','near')=='full',stabilize=acfg.get('side_court_stabilize',False),background_hold=acfg.get('court_background_hold',False))
-        if camera=='side' and acfg.get('stream_fixed_court',False):
-            self.fixed_court=FixedCourtLock(warmup_s=acfg.get('live_court_warmup_s',20.),
-                stable_s=acfg.get('live_court_stable_s',5.),interval_s=acfg.get('stream_court_interval_s',.5),
-                min_quality=acfg.get('live_court_min_quality',.72),tolerance=acfg.get('live_court_tolerance',.006),
-                guard_s=acfg.get('live_camera_guard_s',4.))
-            # The old primary-view gate also detects the court repeatedly.
-            # Do not call it when one-time calibration owns geometry.
-            self.primary=None
 
     def _reset_temporal(self):
         if self.identity:self.identity.reset_motion()
         self.visual_samples.clear();self.motion_samples.clear();self.raw.clear();self.people.clear();self.projections.clear();self.spans.clear();self.intervals.clear()
         self.previous_t=None;self.previous_small=None
-        if self.fixed_court is not None:self.fixed_court.reset()
         self.last_full_ball_t=None;self.last_people_t=None;self.last_people_full_t=None;self.last_summary_t=None
         if self.models:
             self.tracker.kf=None;self.tracker.last_measurement=None;self.tracker._static.clear();self.tracker._pending=[];self.tracker._pending_frame=None
@@ -173,21 +163,7 @@ class FrameStreamAnalyzer:
             self.models[1].tracker.tracks.clear();self.models[1].tracker.previous_gray=None
             self.models[1]._scene_initialized=False;self.models[1].scene=None
             self.near.reset_geometry()
-            if self.fixed_court is not None:self.fixed_court.reset()
         accepted=self.camera is not None
-        fixed_snapshot=None;fixed_changed=False
-        if self.fixed_court is not None:
-            fixed_snapshot,fixed_changed=self.fixed_court.update(t,frame)
-            accepted=fixed_snapshot is not None
-            if fixed_changed and not accepted:
-                # Camera moved: stop using old court or ball observations.
-                cut=True
-                if self.identity:self.identity.reset_motion()
-                self.tracker.kf=None;self.tracker.last_measurement=None;self.tracker._static.clear();self.tracker._pending=[];self.tracker._pending_frame=None
-                self.models[1].tracker.tracks.clear();self.models[1].tracker.previous_gray=None
-                self.models[1].scene=None;self.models[1]._scene_initialized=False
-                self.raw.clear();self.people.clear();self.projections.clear();self.spans.clear();self.visual_samples.clear();self.motion_samples.clear()
-                self.summary.provisional_events=[]
         if self.primary is not None:
             self.primary.fps=self.sample_fps;self.primary.interval=max(1,round(self.sample_fps*(float(self.cfg['analyze'].get('stream_court_interval_s',.25)) if self.near.stabilize else .5)))
             accepted=self.primary.update(f,frame)
@@ -203,19 +179,15 @@ class FrameStreamAnalyzer:
         point=None;persons=[];current_labels={}
         if accepted:
             detector,pose=self.models[:2]
-            if self.fixed_court is not None:
-                snapshot=fixed_snapshot
-            else:
-                self.near.interval=self.primary.interval if self.near.stabilize and self.primary is not None else max(1,round(self.sample_fps*.5))
-                if self.primary is not None and self.primary.last_check==f:
-                    snapshot,_=self.near.update(f,frame,detected=self.primary.detected)
-                else:snapshot,_=self.near.update(f,frame)
+            self.near.interval=self.primary.interval if self.near.stabilize and self.primary is not None else max(1,round(self.sample_fps*.5))
+            if self.primary is not None and self.primary.last_check==f:
+                snapshot,_=self.near.update(f,frame,detected=self.primary.detected)
+            else:snapshot,_=self.near.update(f,frame)
             self.projections[f]=snapshot
             if snapshot is not None:
                 from .player_scene import PlayerScene,SidePlayerScene
                 scene_type=PlayerScene if self.camera=='top' else SidePlayerScene
-                if self.fixed_court is None or fixed_changed or pose.scene is None:
-                    pose.scene=scene_type(snapshot['corners']);pose._scene_initialized=True
+                pose.scene=scene_type(snapshot['corners']);pose._scene_initialized=True
                 pose._live_external_scene=True
             else:pose._live_external_scene=False
             self.tracker.set_frame_size(frame.shape[1],frame.shape[0])
@@ -225,7 +197,7 @@ class FrameStreamAnalyzer:
                 detector.side_recovery.people=next(reversed(self.people.values()),[])
                 if cut or sparse or self.primary and self.primary.changed:detector.side_recovery.previous=None
             self.tracker.current_dt=max(.01,gap*self.tracking_fps) if gap is not None else 1.
-            force_models=cut or sparse or fixed_changed or bool(self.primary and self.primary.changed)
+            force_models=cut or sparse or bool(self.primary and self.primary.changed)
             refresh_ball=force_models or self.last_full_ball_t is None or t-self.last_full_ball_t>=float(acfg.get('stream_full_ball_interval_s',.25)) or self.camera=='side' and self.tracker.kf is None
             bounded=realtime and callable(getattr(type(detector),'realtime_frame',None))
             if bounded:
@@ -275,7 +247,7 @@ class FrameStreamAnalyzer:
                 if p.get('state','det')=='det' and xy is not None and np.isfinite(xy).all() and 0<=xy[0]<=1 and 0<=xy[1]<=1:
                     self.heat[min(23,int(xy[0]*24)),min(52,int(xy[1]*53))]+=1
             # Scene identity changes at gaps; keep it until the next break.
-            if not self.spans or self.spans[-1]['end']!=f-1 or sparse or cut or fixed_changed or (self.primary and self.primary.changed):
+            if not self.spans or self.spans[-1]['end']!=f-1 or sparse or cut or (self.primary and self.primary.changed):
                 self.spans.append(dict(start=f,end=f,scene_id=f))
             else:self.spans[-1]['end']=f
         else:self.projections[f]=None
@@ -284,29 +256,26 @@ class FrameStreamAnalyzer:
         self.event_cfg['analyze']['events']['bounce_win']=max(2,round(self.sample_fps*.10))
         # Keep every observed ball sample, but don't rerun the full rolling
         # event window on every high-rate inference tick.
-        if (self.fixed_court is None or accepted) and (not realtime or self.last_summary_t is None or cut or sparse or fixed_changed or (self.primary and self.primary.changed) or t-self.last_summary_t>=.10):
+        if not realtime or self.last_summary_t is None or cut or sparse or (self.primary and self.primary.changed) or t-self.last_summary_t>=.10:
             self.summary.update(self.raw,self.people,f,self.sample_fps,None,self.view if self.camera else 'side',self.event_cfg,self.labels,self.tracked,
                                 self.projections,self.spans,mode=self.mode,frame_times={k:v['time'] for k,v in self.clock.items()},visual_samples=self.visual_samples,motion_samples=self.motion_samples)
             self.last_summary_t=t
         new=self.summary.event_log[self.event_cursor:];self.event_cursor=len(self.summary.event_log)
         added=self._remember_events([self._public_event(e) for e in new if e.get('type')=='bounce'])
-        preview=[self._public_event(e) for e in getattr(self.summary,'provisional_events',[]) if e.get('type')=='bounce'] if self.fixed_court is None or accepted else []
+        preview=[self._public_event(e) for e in getattr(self.summary,'provisional_events',[]) if e.get('type')=='bounce']
         preview=[e for e in preview if e['t']>self.review_until and not any(old['type']==e['type'] and old.get('player_label')==e.get('player_label') and abs(old['t']-e['t'])<.12 for old in self.events[-20:])]
         combined=sorted(self.events+preview,key=lambda e:e['t'])
         public_people=[dict(id=current_labels[p['id']],team=('A' if current_labels[p['id']]=='P1' else 'B') if self.mode=='singles' else ('A' if current_labels[p['id']] in ('P1','P2') else 'B'),
                             bbox=p['bbox']) for p in persons if p['id'] in current_labels]
-        court_status=(self.fixed_court.status() if self.fixed_court is not None else self.near.status() if self.near else dict(ready=False,message='Đang tìm góc sân trên khung hiện tại.'))
-        primary_status=(dict(accepted=accepted or self.fixed_court.preview is not None,scene_id=self.fixed_court.epoch,reason='fixed_court' if accepted else 'calibrating') if self.fixed_court is not None else self.primary.status() if self.primary else None)
         annotation=dict(frame=round(t*source_fps),time=t,fps=source_fps,sample_fps=self.sample_fps,width=frame.shape[1],height=frame.shape[0],
                         transport='frames',frame_index_is_estimated=True,view=self.view if self.camera else None,players=public_people,
                         ball=[point['x'],point['y']] if point and point.get('state') in ('det','pred') else None,
-                        court_corners=(self.projections.get(f) or {}).get('corners') or (self.fixed_court.preview if self.fixed_court is not None else None),
-                        court_locked=bool(court_status.get('locked')),
+                        court_corners=(self.projections.get(f) or {}).get('corners'),
                         court_held=bool((self.projections.get(f) or {}).get('geometry_held')),
                         court_background_verified=bool((self.projections.get(f) or {}).get('background_verified')),
                         ball_state=point.get('state') if point else None,ball_seg=point.get('seg') if point else None,
                         ball_radius_px=point.get('radius_px') if point else None,
-                        primary_view=primary_status)
+                        primary_view=self.primary.status() if self.primary else None)
         public_summary=[dict(id=label,team=('A' if label=='P1' else 'B') if self.mode=='singles' else ('A' if label in ('P1','P2') else 'B'),
                              hit_count=0,tracked_frames=self.tracked[label]) for label in ('P1','P2')+(() if self.mode=='singles' else ('P3','P4'))]
         # Bound temporal observations independently of video/camera duration.
@@ -320,8 +289,8 @@ class FrameStreamAnalyzer:
         return dict(type='frame_result',epoch=epoch,sequence=header['sequence'],annotation=annotation,events_delta=added,provisional_events=preview,
                     effective_camera=self.camera,source_time=t,source_fps=source_fps,sample_fps=self.sample_fps,
                     frame_processing_ms=round(elapsed*1000,1),received_fps=round(1/float(np.median(self.intervals)),2) if self.intervals else 0,coverage_limited=sparse or self.sample_fps<source_fps*.6,
-                    near_court_status=court_status,
+                    near_court_status=self.near.status() if self.near else dict(ready=False,message='Đang tìm góc sân trên khung hiện tại.'),
                     snapshot=dict(camera=self.camera,mode=self.mode,meta=dict(width=frame.shape[1],height=frame.shape[0],fps=source_fps,calibrated=False,
-                                     near_court_status=court_status,transport='frames'),
+                                     near_court_status=self.near.status() if self.near else None,transport='frames'),
                                   summary=dict(duration_seconds=t,total_bounces=sum(e['type']=='bounce' and e.get('ground_contact') in ('confirmed','estimated') for e in combined),players=public_summary),
                                   heatmap=[dict(x=(x+.5)/24,y=(y+.5)/53,count=n) for (x,y),n in self.heat.items()],heatmap_space='normalized_court'))
