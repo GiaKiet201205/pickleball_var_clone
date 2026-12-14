@@ -964,7 +964,12 @@ async def live_frames(websocket: WebSocket):
             await websocket.close(code=1008);return
         def labels(people,shape,mode,previous,active):
             return _assign_player_labels(_player_tracks({'players':people}),False,shape[0],mode,shape[1],active_ids=active,previous_labels=previous)
-        session=FrameStreamAnalyzer(load_config(),camera,mode,LiveEventSummary,labels)
+        cfg=load_config()
+        # Uploaded match videos keep the full-court scope of offline review.
+        # Physical camera sessions retain the configured live scope.
+        if init.get('source')=='file':
+            cfg['analyze']['side_court_scope']='full'
+        session=FrameStreamAnalyzer(cfg,camera,mode,LiveEventSummary,labels)
         await websocket.send_json(dict(type='ready',transport='frames',id=uuid.uuid4().hex))
         while True:
             message=await websocket.receive()
