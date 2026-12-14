@@ -444,8 +444,9 @@ def _run_analysis(
             cfg['analyze']['side_court_scope']='full'
             # Fast sequential mode retains the full V8.2 final pass; avoid
             # repeating four tiles and a second ROI search on every frame.
-            cfg['analyze'].update(buffered_fast=True,buffered_court_refine=False,
-                ball_imgsz=1280,ball_tile_imgsz=640,pose_imgsz=640,pose_stride=10)
+            cfg['analyze'].update(buffered_fast=True,buffered_court_refine=True,
+                buffered_verified_calls=True,contact_bounds_policy=False,
+                ball_imgsz=1280,ball_tile_imgsz=640,pose_imgsz=768,pose_stride=5)
             # Avoid whole-video background prepasses before first frame.
             cfg['analyze']['ball_background_filter']=False
             cfg['analyze'].setdefault('player',{})['background_recovery']=False
@@ -551,6 +552,9 @@ def _run_analysis(
                             "bbox": person["bbox"],
                             "id": label,
                             "team": _team_for_player(label, mode),
+                            "track_id": person.get("detector_track_id",person["id"]),
+                            "state": person.get("state","det"),
+                            "image_supported": person.get("image_supported",False),
                         }
                     )
 
@@ -569,6 +573,7 @@ def _run_analysis(
                 "court_held":bool((video_meta.get("near_court") or {}).get("geometry_held")),
                 "court_background_verified":bool((video_meta.get("near_court") or {}).get("background_verified")),
                 "players": live_people,
+                "player_sample":bool(video_meta.get("player_sample")),
                 "primary_view":video_meta.get("primary_view"),
             }
             annotations.append(annotation)
@@ -666,10 +671,17 @@ def _run_analysis(
             geometry=result["full_court_geometry"]
             landing_estimates=public_landing_estimates(result["events"],geometry)
             contact_markers=public_contact_markers(result["events"],geometry)
-            landing_estimates=apply_court_bounds(landing_estimates,contact_markers,
-                result.get('court_projections',{}),result['meta'].get('analysis_spans'))
-            result['meta']['contact_bounds_policy']='inside_in_outside_out'
-            trajectory_exits=result.get("trajectory_exits",[])
+            if buffered:
+                landing_estimates=[e for e in landing_estimates if e.get('result_kind')=='single_camera_estimate'
+                    and e.get('ground_contact') in ('confirmed','estimated') and not e.get('occluded')]
+                result['meta']['verified_buffered_calls']=True
+                result['meta']['contact_bounds_policy']='measured_paint_only'
+                trajectory_exits=[]
+            else:
+                landing_estimates=apply_court_bounds(landing_estimates,contact_markers,
+                    result.get('court_projections',{}),result['meta'].get('analysis_spans'))
+                result['meta']['contact_bounds_policy']='inside_in_outside_out'
+                trajectory_exits=result.get("trajectory_exits",[])
             result["meta"]["trajectory_exit_count"]=len(trajectory_exits)
             print("[VAR] OUT trajectory (inferred, no ground contact):",[(e["frame"],round(e["t"],3)) for e in trajectory_exits],flush=True)
             result["meta"]["trajectory_landing_estimate_count"]=sum(e.get("result_kind")=="trajectory_landing_estimate" for e in landing_estimates)
@@ -740,6 +752,8 @@ def _run_analysis(
             annotation['players'] = [
                 {'bbox': person['bbox'], 'id': label_history[person['id']],
                  'team': _team_for_player(label_history[person['id']], mode),
+                 'track_id':person.get('detector_track_id',person['id']),
+                 'state':person.get('state','det'),'image_supported':person.get('image_supported',False),
                  }
                 for person in persons if person['id'] in label_history
             ]

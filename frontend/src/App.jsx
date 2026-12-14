@@ -600,7 +600,7 @@ function App() {
   const binaryUpload=!!(result?.meta?.binary_upload || job?.binary_upload);
   const bufferedInProgress=useBuffered && job?.state!=='completed';
   const baseLandingCalls=binaryUpload && !bufferedInProgress ? resultLandingCalls(result) : (result?.events?.filter(event=>(event.type==='bounce' && ['confirmed','estimated'].includes(event.ground_contact)) && event.verdict) ?? liveEvents.filter(e=>e.type==='bounce' && e.verdict) ?? []);
-  const allLandingCalls=[...baseLandingCalls,...(binaryUpload ? result?.trajectory_exits || [] : [])].filter(isBinaryLandingCall).sort((a,b)=>a.t-b.t);
+  const allLandingCalls=[...baseLandingCalls,...(binaryUpload && !useBuffered && !result?.meta?.verified_buffered_calls ? result?.trajectory_exits || [] : [])].filter(isBinaryLandingCall).sort((a,b)=>a.t-b.t);
   const videoLandingCalls=(job?.transport==='frames' ? mergeLandingDisplays(allLandingCalls,liveLandingDisplays(liveEvents,eventArrivals.current,mediaTime,streamClient.current?.epoch)) : allLandingCalls).filter(isBinaryLandingCall);
   const nearCalls=[...videoLandingCalls].filter(e=>(e.ground_time ?? e.t)<=mediaTime+.005).reverse();
   const effectiveCamera=result?.camera || job?.effective_camera;

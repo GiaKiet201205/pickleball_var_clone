@@ -121,8 +121,8 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     fps = info["fps"]
     fast_buffer=bool(acfg.get('buffered_fast',False))
     if fast_buffer:
-        # Five pose refreshes per source second; never skip ball frames.
-        acfg['pose_stride']=max(1,round(fps/5))
+        # Six pose refreshes per source second; never skip ball frames.
+        acfg['pose_stride']=max(1,round(fps/6))
     start_frame=max(0,int(start_frame))
     info['camera_selection']=view_selection
     info['effective_camera']=cam
@@ -284,6 +284,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 if near is not None:
                     near.reset_geometry()
             if not accepted:
+                info['player_sample']=True
                 timing['court']+=time.perf_counter()-court_tick
                 if paint_enabled:
                     paint_current,paint_refresh_frame,paint_scene=None,None,None
@@ -422,10 +423,12 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 o['t'] = info['frame_time']
                 raw.append(o)
             persons = last_persons
+            info['player_sample']=False
             if pose and f % acfg["pose_stride"] == 0 and (frame_cache is None or pose_unique!=frame_cache.unique_id):
                 tick = time.perf_counter()
-                if fast_buffer and view=='side' and f%max(1,round(fps*2))>=acfg['pose_stride']:
-                    persons=_add_court_feet(pose.realtime_frame(frame,ball_detections=dets),H,view=view)
+                info['player_sample']=True
+                if fast_buffer and view=='side':
+                    persons=_add_court_feet(pose.stream_frame(frame,ball_detections=dets),H,view=view)
                 else:
                     persons = _add_court_feet(pose(frame, ball_detections=dets), H, view=view)
                 if identity:

@@ -80,7 +80,7 @@ class NearCourtTracker:
             scores.append(float(np.count_nonzero(paint[q[:,1],q[:,0]])/len(q)))
         return min(scores[:2])>=.45 and sum(v>=.45 for v in scores[2:])>=2 and np.mean(scores)>=.50
 
-    def _stabilize_detection(self, detected, frame, f):
+    def _stabilize_detection(self, detected, frame, f, local_verified=False):
         # Pixel thresholds scale with resolution. Limit total movement relative
         # to the acquired reference; a persistent wrong line must not walk the
         # lock across the court. Intended for a fixed baseline camera.
@@ -99,7 +99,7 @@ class NearCourtTracker:
         scorer=None
         previous_corners=self._stable_corners.copy() if self._stable_corners is not None else None
         previous_anchor=self._anchor.copy() if self._anchor is not None else None
-        if self.paint_refine:
+        if self.paint_refine and not local_verified:
             from .court_alignment import CourtPaintScore
             scorer=CourtPaintScore(frame)
             corners,paint_score=scorer.refine(corners)
@@ -143,7 +143,8 @@ class NearCourtTracker:
                 self.stability_state='rejected'
                 self.rejected_updates+=1
                 return None
-            self._samples=(self._samples+[corners.copy()])[-5:]
+            if not local_verified:
+                self._samples=(self._samples+[corners.copy()])[-5:]
             median=np.median(self._samples,axis=0).astype(np.float32)
             if delta(median,self._stable_corners)>.0025*diag:
                 self._stable_corners=(.75*self._stable_corners+.25*median).astype(np.float32)
@@ -185,7 +186,7 @@ class NearCourtTracker:
                 elif background.get('reason')=='camera_moved_too_far':
                     self.reset_geometry();previous=None
             if self.stabilize:
-                detected=self._stabilize_detection(detected,frame,f)
+                detected=self._stabilize_detection(detected,frame,f,local_verified=local_verified)
             self.current=None
             if detected is None and not cut and not lateral and previous is not None and self.last_good is not None and f-self.last_good<=self.interval*1.5:
                 self.current=dict(previous,geometry_held=True)
@@ -293,6 +294,35 @@ def mark_side_net_contacts(events, ball, projections, fps):
             event['net_contact']=True
         result.append(event)
     return result
+
+
+def verified_buffered_boundary(item,reason,uncertainty,radius,close_band):
+    """Conservative side-view floor call; no binary label for ambiguous evidence."""
+    if item.get('ground_contact') not in ('confirmed','estimated') or item.get('net_contact'):
+        return None,'ground_unconfirmed_or_net_contact'
+    if reason not in (None,'serve_target_unknown','close_to_line_or_scope_boundary'):
+        return None,reason
+    if item.get('ground_evidence') in ('trajectory_only','near_racket_contact','racket_turn','airborne_near_player','separated_shadow'):
+        return None,'ground_unconfirmed'
+    distance=float(item.get('signed_dist_m',float('nan')))
+    margin=max(float(uncertainty),float(close_band))
+    if not np.isfinite(distance) or not np.isfinite(margin):
+        return None,'invalid_projection'
+    if item.get('ground_contact')=='estimated':
+        fit=item.get('measured_fit') or item
+        support=fit.get('support_frames',[])
+        at=float(item.get('frame_exact',item.get('frame',-1)))
+        # A real measured approach and departure, not two extrapolated points.
+        if (len(set(support))<6 or sum(f<at for f in set(support))<2 or sum(f>at for f in set(support))<2
+                or float(fit.get('fit_residual_px',float('inf')))>4.
+                or float(fit.get('leg_mismatch_px',float('inf')))>4.):
+            return None,'insufficient_measured_contact'
+    if distance+radius>margin:
+        return 'IN',None
+    # A small extra allowance for the physical ball and projected center.
+    if distance+max(radius,.037)<-margin:
+        return 'OUT',None
+    return None,'close_to_boundary'
 
 
 def apply_near_half_calls(events,players,projections,fps,cfg,automatic=False):
@@ -409,7 +439,19 @@ def apply_near_half_calls(events,players,projections,fps,cfg,automatic=False):
             reason=reason or 'close_to_line_or_scope_boundary'
         item['line_call_status']='estimated' if snapshot['source']=='automatic_white_lines' else 'calibrated'
         item['line_call_confidence']='estimated' if snapshot['source']=='automatic_white_lines' else 'calibrated'
-        if automatic and snapshot.get('view')=='side':
+        if automatic and snapshot.get('view')=='side' and cfg['analyze'].get('buffered_verified_calls',False):
+            # The on-screen binary label is a floor-boundary estimate, not a
+            # guessed rally fault or an airborne crossing. Respect uncertainty.
+            verdict,blocked=verified_buffered_boundary(item,reason,uncertainty,radius,court_cfg['close_band_m'])
+            if verdict is None:
+                item.pop('verdict',None);item.pop('spatial_verdict',None)
+                item.update(needs_review=True,line_call_status='withheld',line_call_reason=blocked)
+            else:
+                item.update(verdict=verdict,spatial_verdict=verdict,rule='boundary_only',
+                            rule_reason='inside_court' if verdict=='IN' else 'outside_court',
+                            line_call_status='estimated',needs_review=True,verified_boundary=True)
+                item.pop('line_call_reason',None)
+        elif automatic and snapshot.get('view')=='side':
             if item.get('net_contact'):
                 verdict='OUT';rule='9.A';rule_reason='ball_contacted_net'
             elif info['signed_dist_m'] + radius >= 0:

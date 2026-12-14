@@ -250,3 +250,22 @@ test('buffered file keeps a court through a short same-scene miss only',async()=
  assert.equal(bufferedCourtAt([a,{...b,scene_id:2}],b.time),null);
  assert.equal(bufferedCourtAt([a,{...b,primary_view:{accepted:false}}],b.time),null);
 });
+
+test('buffered player markers interpolate only the same observed identity and never cross scenes',async()=>{
+ const {peopleAnnotationAt}=await import('./overlay.mjs');
+ const p={id:'P1',track_id:8,state:'det',bbox:[0,0,20,40]};
+ const a={time:0,frame:0,fps:30,buffered_file:true,scene_id:1,player_sample:true,players:[p]};
+ const mid={...a,time:.1,frame:3,player_sample:false};
+ const b={...a,time:.2,frame:6,players:[{...p,bbox:[20,0,40,40]}]};
+ assert.deepEqual(peopleAnnotationAt([a,mid,b],.1).players[0].bbox,[10,0,30,40]);
+ assert.deepEqual(peopleAnnotationAt([a,mid,{...b,scene_id:2}],.1).players[0].bbox,p.bbox);
+ assert.deepEqual(peopleAnnotationAt([a,mid,{...b,players:[{...b.players[0],track_id:9}]}],.1).players[0].bbox,p.bbox);
+ assert.deepEqual(peopleAnnotationAt([a,{...mid,time:.25}],.25).players,[]);
+});
+test('verified buffered results never promote review markers or trajectory exits',async()=>{
+ const {resultLandingCalls}=await import('./overlay.mjs');
+ const good={type:'bounce',result_kind:'single_camera_estimate',verdict:'OUT',decision_code:2,ground_contact:'confirmed',t:2};
+ const bad={...good,ground_contact:'unconfirmed',t:3};
+ const exit={...good,result_kind:'trajectory_landing_estimate',t:4};
+ assert.deepEqual(resultLandingCalls({meta:{verified_buffered_calls:true},landing_estimates:[good,bad,exit],contact_markers:[{type:'bounce',t:1}]}),[good]);
+});

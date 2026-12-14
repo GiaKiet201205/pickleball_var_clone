@@ -41,6 +41,9 @@ export function contactBoundsVerdict(point,corners) {
 }
 
 export function resultLandingCalls(result) {
+  if(result?.meta?.verified_buffered_calls){
+    return (result.landing_estimates || []).filter(e=>e.result_kind==='single_camera_estimate' && ['confirmed','estimated'].includes(e.ground_contact) && isBinaryLandingCall(e)).sort((a,b)=>a.t-b.t);
+  }
   const calls=(result?.landing_estimates || []).filter(call=>call.decision_method!=='user_default_in').map(call=>({...call}));
   const markers=[...(result?.contact_markers || []),...(result?.landing_estimates || []).filter(call=>call.decision_method==='user_default_in')];
   const snapshots=Object.entries(result?.court_projections || {}).map(([f,p])=>({frame:Number(f),corners:p?.corners,scene_id:p?.scene_id}));
@@ -219,11 +222,38 @@ export function courtAnnotationAt(annotations,time) {
   return {...current,court_corners:current.court_corners.map((p,i)=>p.map((v,j)=>previous.court_corners[i][j]+weight*(v-previous.court_corners[i][j])))};
 }
 
+export function bufferedPeopleAt(annotations,time,index){
+  const current=annotations[index];if(!current || current.primary_view?.accepted===false)return null;
+  const same=a=>a && a.scene_id===current.scene_id && a.primary_view?.accepted!==false;
+  let a=null,b=null;
+  for(let i=index;i>=0 && time-annotations[i].time<=.35;i--){
+    if(!same(annotations[i]))break;
+    if(annotations[i].player_sample){a=annotations[i];break;}
+  }
+  for(let i=index+1;i<annotations.length && annotations[i].time-time<=.35;i++){
+    if(!same(annotations[i]))break;
+    if(annotations[i].player_sample){b=annotations[i];break;}
+  }
+  if(!a)return {...current,players:[]};
+  const valid=p=>p.state!=='pred' || p.image_supported===true;
+  const players=[];
+  for(const p of a.players || []){
+    if(!valid(p))continue;
+    const q=b?.players?.find(other=>other.id===p.id && other.track_id===p.track_id && valid(other));
+    if(q && b.time>a.time && b.time-a.time<=.35){
+      const fraction=Math.max(0,Math.min(1,(time-a.time)/(b.time-a.time)));
+      players.push({...p,bbox:p.bbox.map((x,i)=>x+(q.bbox[i]-x)*fraction)});
+    } else if(time-a.time<=.19)players.push(p);
+  }
+  return {...current,players};
+}
+
 export function peopleAnnotationAt(annotations,time) {
   let low=0,high=annotations.length;
   while(low<high){const mid=(low+high)>>>1;if(annotations[mid].time<=time+1e-5)low=mid+1;else high=mid;}
   const item=annotations[low-1];
   if(!item || item.primary_view?.accepted===false)return null;
+  if(item.buffered_file && item.player_sample!==undefined)return bufferedPeopleAt(annotations,time,low-1);
   if(item.transport!=='frames')return annotationAt(annotations,time);
   return time-item.time<=.6 ? item : null;
 }
