@@ -456,7 +456,7 @@ def _run_analysis(
                 job_id,
                 stage="Live VAR · xử lý tuần tự từng khung" if buffered else "Đang nhận diện sân và bóng (toàn bộ video)",
                 progress=min(progress, 95),
-                processed_frames=frame,
+                processed_frames=frame+1 if buffered else frame,
                 total_frames=total,
             )
 
