@@ -198,13 +198,14 @@ class Kalman2D:
 class BallTracker:
     """Gọi update(frame_idx, detections) cho từng frame. detections = [(cx, cy, conf), ...]."""
 
-    def __init__(self, gate_px=80, max_missed=10, static_thresh=25, q=4.0, r=2.0, cell=8, gate_reference_px=1280, prefer_motion_on_acquire=False, acquire_confirm=0, min_candidate_conf=0., acquire_min_conf=0., **_):
+    def __init__(self, gate_px=80, max_missed=10, static_thresh=25, q=4.0, r=2.0, cell=8, gate_reference_px=1280, prefer_motion_on_acquire=False, acquire_confirm=0, min_candidate_conf=0., acquire_min_conf=0., acquire_max_gap=1., **_):
         self.gate_px, self.max_missed, self.static_thresh = gate_px, max_missed, static_thresh
         self.base_gate_px=float(gate_px);self.gate_reference_px=max(1.,float(gate_reference_px))
         self.prefer_motion_on_acquire=prefer_motion_on_acquire
         self.acquire_confirm=int(acquire_confirm)
         self.min_candidate_conf=float(min_candidate_conf)
         self.acquire_min_conf=float(acquire_min_conf)
+        self.acquire_max_gap=max(1.,float(acquire_max_gap))
         if (self.acquire_confirm not in (0, 2, 3)
                 or not 0 <= self.min_candidate_conf <= 1
                 or not 0 <= self.acquire_min_conf <= 1):
@@ -228,28 +229,34 @@ class BallTracker:
 
     def _start_confirmed_candidate(self, f, dets):
         """Opt-in moving tracklet acquisition, including singleton detections."""
-        if self._pending_frame != f - 1:
+        # Live frame timestamps are expressed in source-frame units, not
+        # consecutive inference indices. Use the real interval for acquisition.
+        gap=f-self._pending_frame if self._pending_frame is not None else 1.
+        if self._pending_frame is None or gap<=0 or gap>self.acquire_max_gap+1e-6:
             self._pending = []
         self._pending_frame = f
         scale = self.gate_px / max(1.0, self.base_gate_px)
         new = []
         for d in dets:
-            best, best_score = (d,), -math.inf
+            sample=(*d[:3],float(f))
+            best, best_score = (sample,), -math.inf
             for path in self._pending:
                 prev = path[-1]
-                dx, dy = d[0]-prev[0], d[1]-prev[1]
+                elapsed=max(1e-6,f-prev[3])
+                dx, dy = (d[0]-prev[0])/elapsed, (d[1]-prev[1])/elapsed
                 speed = math.hypot(dx, dy)
                 if not 1.5*scale <= speed <= 2.0*self.gate_px:
                     continue
                 turn = 0.0
                 if len(path) >= 2:
-                    vx = prev[0]-path[-2][0]
-                    vy = prev[1]-path[-2][1]
+                    elapsed_prev=max(1e-6,prev[3]-path[-2][3])
+                    vx = (prev[0]-path[-2][0])/elapsed_prev
+                    vy = (prev[1]-path[-2][1])/elapsed_prev
                     residual = math.hypot(dx-vx, dy-vy)
                     if residual > max(12.0*scale, 1.5*math.hypot(vx, vy)):
                         continue
                     turn = residual / max(12.0*scale, speed+math.hypot(vx, vy))
-                trial = (path + (d,))[-self.acquire_confirm:]
+                trial = (path + (sample,))[-self.acquire_confirm:]
                 quality = sum(p[2] for p in trial)/len(trial) - .25*turn
                 if (len(trial), quality) > (len(best), best_score):
                     best, best_score = trial, quality
@@ -259,11 +266,12 @@ class BallTracker:
         if not confirmed:
             return None
         def score(path):
-            speed = math.hypot(path[-1][0]-path[-2][0], path[-1][1]-path[-2][1])
+            speed = math.hypot(path[-1][0]-path[-2][0], path[-1][1]-path[-2][1])/max(1e-6,path[-1][3]-path[-2][3])
             return sum(p[2] for p in path)/len(path) + .1*min(1., speed/(15*scale))
         chosen = max(confirmed, key=score)
-        result = self._start(f, chosen[-1])
-        self.kf.s[2:] = [chosen[-1][0]-chosen[-2][0], chosen[-1][1]-chosen[-2][1]]
+        result = self._start(f, chosen[-1][:3])
+        elapsed=max(1e-6,chosen[-1][3]-chosen[-2][3])
+        self.kf.s[2:] = [(chosen[-1][0]-chosen[-2][0])/elapsed, (chosen[-1][1]-chosen[-2][1])/elapsed]
         return result
 
     def _start_candidate(self,f,dets):
@@ -313,6 +321,7 @@ class BallTracker:
         dets=[d for d in dets if self._static[(int(d[0]//self.cell),int(d[1]//self.cell))]<=self.static_thresh]
         if self.kf is None:
             if not dets:
+                self._pending=[];self._pending_frame=None
                 return None
             return self._start_candidate(f,dets)
         px, py = self.kf.predict(dt)
