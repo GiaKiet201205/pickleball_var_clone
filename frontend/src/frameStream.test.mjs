@@ -66,3 +66,10 @@ test('pixel observations retain the captured frame timestamp for server validati
  const header=JSON.parse(new TextDecoder().decode(new Uint8Array(packet,4,n)));
  assert.equal(captured,header.time);assert.deepEqual(header.ball_pixels,pixels);
 });
+
+
+test('uploaded video requests the live file scope, without a file upload',()=>{
+ const {socket}=setup({source:'file'});
+ assert.deepEqual(JSON.parse(socket.sent[0]),{type:'start',camera:'top',mode:'doubles',source:'file'});
+ assert.equal(socket.sent.length,1);
+});
