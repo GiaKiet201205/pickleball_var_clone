@@ -64,7 +64,7 @@ class FrameStreamAnalyzer:
         self.cfg['analyze'].setdefault('player',{})['player_count']=2 if mode=='singles' else 4
         self.summary_factory=summary_factory;self.label_assigner=label_assigner;self.models_factory=models_factory
         self.event_cfg=copy.deepcopy(self.cfg);self.summary=summary_factory();self.models=None;self.identity=None;self.votes=[];self.sample=-1;self.epoch=None
-        self.previous_t=None;self.last_full_ball_t=None;self.last_people_t=None;self.last_people_full_t=None;self.tracking_fps=None;self.previous_shape=None;self.clock={};self.visual_samples={};self.motion_samples={};self.raw=deque();self.people={};self.projections={};self.spans=[]
+        self.previous_t=None;self.last_full_ball_t=None;self.last_people_t=None;self.last_people_full_t=None;self.last_summary_t=None;self.tracking_fps=None;self.previous_shape=None;self.clock={};self.visual_samples={};self.motion_samples={};self.raw=deque();self.people={};self.projections={};self.spans=[]
         self.labels={};self.tracked=Counter();self.events=[];self.event_cursor=0;self.heat=Counter()
         self.intervals=deque(maxlen=20);self.sample_fps=30.;self.started=time.perf_counter();self.frames_seen=0
         self.max_seen_time=-1.;self.review_until=-1.;self.primary=None;self.near=None;self.previous_small=None
@@ -98,7 +98,7 @@ class FrameStreamAnalyzer:
         if self.identity:self.identity.reset_motion()
         self.visual_samples.clear();self.motion_samples.clear();self.raw.clear();self.people.clear();self.projections.clear();self.spans.clear();self.intervals.clear()
         self.previous_t=None;self.previous_small=None
-        self.last_full_ball_t=None;self.last_people_t=None;self.last_people_full_t=None
+        self.last_full_ball_t=None;self.last_people_t=None;self.last_people_full_t=None;self.last_summary_t=None
         if self.models:
             self.tracker.kf=None;self.tracker.last_measurement=None;self.tracker._static.clear();self.tracker._pending=[];self.tracker._pending_frame=None
             pose=self.models[1];pose.tracker.tracks.clear();pose.tracker.previous_gray=None
@@ -254,8 +254,12 @@ class FrameStreamAnalyzer:
         # Three source frames at 30 FPS are a tenth of a second, not three
         # received samples. Keep enough points to fit each floor-flight leg.
         self.event_cfg['analyze']['events']['bounce_win']=max(2,round(self.sample_fps*.10))
-        summary,_,_=self.summary.update(self.raw,self.people,f,self.sample_fps,None,self.view if self.camera else 'side',self.event_cfg,self.labels,self.tracked,
-                                        self.projections,self.spans,mode=self.mode,frame_times={k:v['time'] for k,v in self.clock.items()},visual_samples=self.visual_samples,motion_samples=self.motion_samples)
+        # Keep every observed ball sample, but don't rerun the full rolling
+        # event window on every high-rate inference tick.
+        if not realtime or self.last_summary_t is None or cut or sparse or (self.primary and self.primary.changed) or t-self.last_summary_t>=.10:
+            self.summary.update(self.raw,self.people,f,self.sample_fps,None,self.view if self.camera else 'side',self.event_cfg,self.labels,self.tracked,
+                                self.projections,self.spans,mode=self.mode,frame_times={k:v['time'] for k,v in self.clock.items()},visual_samples=self.visual_samples,motion_samples=self.motion_samples)
+            self.last_summary_t=t
         new=self.summary.event_log[self.event_cursor:];self.event_cursor=len(self.summary.event_log)
         added=self._remember_events([self._public_event(e) for e in new if e.get('type')=='bounce'])
         preview=[self._public_event(e) for e in getattr(self.summary,'provisional_events',[]) if e.get('type')=='bounce']
