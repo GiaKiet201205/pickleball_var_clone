@@ -98,14 +98,30 @@ export function ballTrail(annotations, time, duration = .28) {
   const latest=annotations[index];
   if(latest?.primary_view?.accepted===false && !latest.ball_independent)return [];
   const streaming=latest?.transport==='frames';
+  if(latest?.live_v2){
+    // Display only the recently measured trail, not a forecast or fabricated
+    // detection. Keep it visible briefly even when inference results arrive late.
+    while(index>=0 && time-annotations[index].time<=.45 && (!annotations[index].ball || !isTrailPoint(annotations[index])))index--;
+    const current=annotations[index];
+    if(!current?.ball || !isTrailPoint(current) || time-current.time>.45 || current.epoch!==latest.epoch || current.primary_view?.scene_id!==latest.primary_view?.scene_id)return [];
+    const path=[];let previous=current;
+    for(let i=index;i>=0 && path.length<24;i--){
+      const item=annotations[i];
+      if(current.time-item.time>.5 || item.epoch!==current.epoch || item.primary_view?.scene_id!==current.primary_view?.scene_id || previous.time-item.time>.20)break;
+      if(!item.ball || !isTrailPoint(item))continue;
+      if(item.ball_seg!==current.ball_seg)break;
+      path.push(item);previous=item;
+    }
+    return path.reverse();
+  }
   if(streaming){
     duration=Math.max(duration,.35);
     // Keep measured history visible while the next inference arrives. It is
     // a fading past trail, never a prediction of the current ball position.
-    while(index>=0 && (!annotations[index].ball || !isTrailPoint(annotations[index])) && time-annotations[index].time<.45)index--;
+    while(index>=0 && !annotations[index].ball && time-annotations[index].time<.2)index--;
   }
   const current=streaming ? annotations[index] : annotationAt(annotations,time);
-  if(!current?.ball || current.ball_state && !isTrailPoint(current) || streaming && time-current.time>.45)return [];
+  if(!current?.ball || current.ball_state && !isTrailPoint(current) || streaming && time-current.time>.2)return [];
   low=index+1;
   const points=[];
   let previous=current;
