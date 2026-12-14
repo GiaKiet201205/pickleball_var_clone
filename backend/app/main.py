@@ -442,6 +442,7 @@ def _run_analysis(
                 full_court_geometry_experimental=True,batch_use_pose=True)
         if buffered:
             cfg['analyze']['side_court_scope']='full'
+            cfg['analyze']['buffered_court_refine']=True
             # Avoid whole-video background prepasses before first frame.
             cfg['analyze']['ball_background_filter']=False
             cfg['analyze'].setdefault('player',{})['background_recovery']=False
@@ -459,6 +460,8 @@ def _run_analysis(
         tracked_frames = Counter()
         observed_players: dict[int, list[dict]] = {}
         annotations: list[dict] = []
+        ready_count=0
+        buffered_measured=0
         label_history: dict[int, str] = {}
         meta: dict = {}
         labels: dict = {}
@@ -483,7 +486,7 @@ def _run_analysis(
             court: CourtHomography | None,
             image,
         ) -> None:
-            nonlocal labels
+            nonlocal labels,ready_count,buffered_measured
             check_cancelled()
             primary=video_meta.get('primary_view')
             if primary is None or primary['accepted']:
@@ -521,7 +524,7 @@ def _run_analysis(
                 height=video_meta["height"],
                 width=video_meta["width"],
             )
-            frame_interval = max(1, round(fps / 10))
+            frame_interval = max(1, round(fps / (5 if buffered else 10)))
             active_ids = {person['id'] for person in persons}
             # A detector can acquire/replace IDs between the 10 Hz UI ticks.
             # Public-name throttling must never hide those measured people.
@@ -553,6 +556,8 @@ def _run_analysis(
                 "time": video_meta.get("frame_time", frame / fps),
                 "fps": fps,
                 "view": cfg['cameras'][video_meta.get('effective_camera',camera)]['view'],
+                "buffered_file":buffered,
+                "ball_radius_px":ball.get("radius_px") if ball else None,
                 "ball_state": ball.get("state") if ball else None,
                 "ball_seg": ball.get("seg") if ball else None,
                 "ball": [round(ball["x"], 1), round(ball["y"], 1)] if ball and ball.get("state") in ("det","pred") else None,
@@ -584,7 +589,7 @@ def _run_analysis(
                 changes['ready_through']=annotation['time']
                 changes['analysis_fps']=round((frame+1)/max(.001,time.perf_counter()-live_started),2)
                 changes['source_fps']=fps
-            elif frame % max(1, round(fps * .5)) < frame_interval:
+            elif buffered or frame % max(1, round(fps * .5)) < frame_interval:
                 summary_players, bounces, hit_events = live_counts.update(
                     raw, observed_players, frame, fps, court, cfg['cameras'][video_meta.get('effective_camera',camera)]['view'],
                     cfg, label_history, tracked_frames, near_projections,analysis_spans,mode=mode,
@@ -600,11 +605,30 @@ def _run_analysis(
                 # Buffered playback publishes only settled estimates; V8.2
                 # still runs at EOF and replaces them with final results.
                 changes['live_line_calls'] = [] if buffered else live_counts.line_calls
-                changes['_events'] = [e for e in live_counts.event_log if e.get('type')=='bounce' and e.get('verdict') in ('IN','OUT')] if buffered else list(live_counts.event_log)
+                changes['_events'] = [dict(e,ground_time=annotations[max(0,min(len(annotations)-1,round(e.get('ground_frame',e['frame']))))]['time']) for e in live_counts.event_log if e.get('type')=='bounce' and e.get('verdict') in ('IN','OUT')] if buffered else list(live_counts.event_log)
                 guard,_=live_counts.limits(fps,cfg)
                 ready_frame=max(0,frame-guard)
                 ready_annotation=annotations[min(ready_frame,len(annotations)-1)]
-                changes['ready_through']=ready_annotation['time'] if frame>=guard else 0.
+                if buffered:
+                    # Publish a sealed prefix only. Use future measurements already
+                    # decoded inside the guard window to fill short measured gaps.
+                    target=min(len(annotations),max(0,int(live_counts.cutoff)+1))
+                    clean={int(p['f']):p for p in finalize_track(raw,cfg['analyze']['tracker']['max_interp'],cfg['analyze']['tracker']['min_seg_len'])}
+                    with _jobs_lock:
+                        for i in range(ready_count,target):
+                            a=annotations[i];p=clean.get(a['frame'])
+                            if a.get('primary_view') and not a['primary_view']['accepted']:p=None
+                            a['ball']=[p['x'],p['y']] if p else None
+                            a['ball_state']=p['state'] if p else None
+                            a['ball_seg']=p['seg'] if p else None
+                            a['ball_bracketed']=bool(p and p['state']=='interp')
+                            if p and p.get('radius_px') is not None:a['ball_radius_px']=p['radius_px']
+                            buffered_measured+=int(bool(p and p['state']=='det'))
+                    ready_count=max(ready_count,target)
+                    changes.update(_ready_annotation_count=ready_count,ready_frames=ready_count,buffered_measured_frames=buffered_measured,
+                                   ready_through=annotations[ready_count-1]['time'] if ready_count else 0.)
+                else:
+                    changes['ready_through']=ready_annotation['time'] if frame>=guard else 0.
                 changes['analysis_fps']=round((frame+1)/max(.001,time.perf_counter()-live_started),2)
                 changes['source_fps']=fps
             _update_job(job_id, **changes)
@@ -686,6 +710,9 @@ def _run_analysis(
                          'frame':anchor,'t':event.get('ground_time',event['t'])}
                 for frame_number in range(anchor,anchor+max(2,round(result['meta']['fps']*.4))):
                     call_frames[frame_number]=display
+        # Final V8.2 may revise earlier calls and tracks; do not mutate the
+        # dictionaries already published to the live file player.
+        annotations=[dict(a) for a in annotations]
         for annotation in annotations:
             point = final_ball.get(annotation['frame'])
             annotation['line_call']=call_frames.get(annotation['frame'])
@@ -717,6 +744,7 @@ def _run_analysis(
             processed_frames=result["meta"]["n_frames_processed"],
             processed_seconds=round(duration,2),
             ready_through=round(duration,3),
+            _annotations=annotations,_ready_annotation_count=len(annotations),ready_frames=len(annotations),
             result={
                 "video_name": original_name,
                 "camera": result['meta'].get('cam',camera if camera!='auto' else 'side'),
@@ -838,6 +866,7 @@ async def upload_video(
             "camera": camera,
             "mode": mode,
             "_annotations": [],
+            "buffered":buffered,"_ready_annotation_count":0,
             "client_id":client_id,"client_sequence":client_sequence,
             "queued_at":time.time(),"_cancel_event":threading.Event(),"_video_path":video_path,
         }
@@ -872,8 +901,9 @@ def get_analysis(job_id: str, since: int = 0, events_since: int = 0) -> dict:
             data['waiting_seconds']=round(time.time()-job.get('queued_at',time.time()))
             data['stage']='Đang dừng tác vụ trước để chuyển video' if active and all(j['state']=='cancelling' for j in active) else f"Đang chờ bộ xử lý · vị trí {data['queue_position']}"
         ann = job.get("_annotations", [])
-        data["annotations_delta"] = ann[since:]
-        data["annotations_total"] = len(ann)
+        count=min(len(ann),job.get("_ready_annotation_count",0)) if job.get("buffered") and job["state"]!="completed" else len(ann)
+        data["annotations_delta"] = ann[max(0,since):count]
+        data["annotations_total"] = count
         events=job.get("_events",[])
         data["events_delta"]=events[max(0,events_since):]
         data["events_total"]=len(events)

@@ -300,3 +300,19 @@ export function landingCallLabel(call) {
   if (!isBinaryLandingCall(call)) return '';
   return call.verdict==='IN' ? '1 — IN' : '2 — OUT';
 }
+
+ // For sequential files, hold the last valid court only inside the same
+ // accepted camera scene. A missing court frame is not a new geometry.
+export function bufferedCourtAt(annotations,time){
+  const current=annotationAt(annotations,time);
+  if(!current || current.primary_view?.accepted===false)return null;
+  if(current.court_corners?.length===4)return current;
+  let lo=0,hi=annotations.length;
+  while(lo<hi){const mid=(lo+hi)>>>1;if(annotations[mid].time<=time+1e-5)lo=mid+1;else hi=mid;}
+  for(let i=lo-1;i>=0 && time-annotations[i].time<=1.5;i--){
+    const a=annotations[i];
+    if(a.scene_id!==current.scene_id || a.primary_view?.accepted===false)break;
+    if(a.court_corners?.length===4)return a;
+  }
+  return null;
+}

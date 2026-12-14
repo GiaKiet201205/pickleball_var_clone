@@ -63,3 +63,12 @@ test('manual play cannot bypass initial buffering and a manual pause is preserve
  v.pause();c.update(30,true);assert.equal(v.paused,true);
  c.destroy();
 });
+
+test('sequential files use a short ready buffer and never play before it',()=>{
+ const v=new Video(),c=new LivePlayback(v,()=>{},{initialBuffer:.6,resumeBuffer:.6});
+ c.requestPlay();c.update(.59,true);assert.equal(v.paused,true);
+ c.update(.6,true);assert.equal(v.paused,false);
+ v.currentTime=.56;c.tick();assert.equal(v.paused,true);
+ c.update(1.2,true);assert.equal(v.paused,false);
+ c.destroy();
+});

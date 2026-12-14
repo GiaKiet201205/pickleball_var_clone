@@ -27,7 +27,7 @@ export class LivePlayback {
     }
     const available=this.ready-v.currentTime;
     const waitingForStart=!this.started && available<this.initialBuffer;
-    if(this.wantsPlay && (waitingForStart || available<=.04)) {
+    if(this.wantsPlay && (waitingForStart || available<=.06)) {
       this.setBuffer(true);
       if(!v.paused){this.internalPause=true;v.pause();}
     } else if(this.wantsPlay && (this.buffering || v.paused) && available>=(this.started?this.resumeBuffer:this.initialBuffer)) {

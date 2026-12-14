@@ -241,3 +241,12 @@ test('live ring uses fresh ball samples and ignores scene-only annotations',asyn
  const px={time:1.1,ball:[20,30]};
  assert.equal(currentLiveBall([a],1.1,[px]),px);
 });
+
+test('buffered file keeps a court through a short same-scene miss only',async()=>{
+ const {bufferedCourtAt}=await import('./overlay.mjs');
+ const a={time:0,frame:0,fps:30,scene_id:1,court_corners:[[0,0],[10,0],[10,10],[0,10]]};
+ const b={time:1/30,frame:1,fps:30,scene_id:1,court_corners:null};
+ assert.equal(bufferedCourtAt([a,b],b.time),a);
+ assert.equal(bufferedCourtAt([a,{...b,scene_id:2}],b.time),null);
+ assert.equal(bufferedCourtAt([a,{...b,primary_view:{accepted:false}}],b.time),null);
+});
