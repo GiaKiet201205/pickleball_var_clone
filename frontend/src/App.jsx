@@ -368,7 +368,7 @@ function App() {
   useEffect(()=>{
     if(!useFrameStream || (!cameraStream && !previewUrl))return undefined;
     let active=true;
-    clockThrottle.current=0;
+    clockThrottle.current=0;pixelTrail.current?.reset();
     committedEvents.current=[];eventArrivals.current=new Map();setLiveAnnotations([]);setLiveEvents([]);setMediaTime(0);setReviewRequest(null);setJobId(null);
     setJob({transport:'frames',state:'ready',mode});
     const client=new FrameStreamClient({url:frameSocketUrl(API_BASE),camera,mode,source:cameraStream ? 'camera' : 'file',maxInFlight:2,ballObservations:t=>pixelTrail.current?.observations(t) || [],
