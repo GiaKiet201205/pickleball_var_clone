@@ -113,7 +113,7 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
   if (!annotations.length) return;
   const annotation = annotationAt(annotations, mediaTime);
   const courtAnnotation=live ? courtAnnotationAt(annotations,mediaTime) : annotation;
-  if (annotation?.primary_view?.accepted===false) return;
+  if (annotation?.primary_view?.accepted===false && !annotation.ball_independent) return;
   const peopleAnnotation=peopleAnnotationAt(annotations,mediaTime);
 
   const fit = Math.min(width / video.videoWidth, height / video.videoHeight);
@@ -390,7 +390,7 @@ function App() {
           snapshot:data.snapshot,effective_camera:data.effective_camera,near_court_status:data.near_court_status,
           source_fps:data.source_fps,analysis_fps:data.received_fps || 1000/Math.max(1,data.frame_processing_ms),
           frame_processing_ms:data.frame_processing_ms,coverage_limited:data.coverage_limited,source_time:data.source_time,
-          client_skipped_frames:data.client_skipped_frames,latency_ms:data.round_trip_ms}));
+          client_skipped_frames:data.client_skipped_frames,latency_ms:data.round_trip_ms,ball_diagnostics:data.ball_diagnostics}));
       }});
     streamClient.current=client;
     if(file && !cameraStream){client.connect();mainVideoRef.current?.play().catch(()=>{});}
@@ -607,6 +607,7 @@ function App() {
               </label>
             )}
             {useFrameStream && job?.analysis_fps>0 && <div className="progress-label"><span>AI {job.analysis_fps.toFixed(1)} / {job.source_fps || 0} FPS · {Math.round(job.latency_ms || 0)} ms</span><span>{job.client_skipped_frames || 0} frame không gửi{job.coverage_limited ? ' · độ phủ hạn chế' : ''}</span></div>}
+            {useFrameStream && job?.ball_diagnostics && <p className="near-court-status">Bóng: {job.ball_diagnostics.measured_frames}/{job.ball_diagnostics.received_frames} frame bám được · YOLO có ứng viên: {job.ball_diagnostics.candidate_frames} · Chưa thấy sân: {job.ball_diagnostics.court_rejected_frames}</p>}
             {file && job?.transport==='batch' && <div className="progress-area">
               <div className="progress-label"><span>{job.stage || 'Đang chuẩn bị phân tích'}</span><b>{job.progress || 0}%</b></div>
               <div className="progress-track" role="progressbar" aria-label="Tiến độ phân tích video" aria-valuemin={0} aria-valuemax={100} aria-valuenow={job.progress || 0}><span style={{width:`${job.progress || 0}%`}} /></div>
