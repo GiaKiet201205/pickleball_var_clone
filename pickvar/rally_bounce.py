@@ -116,10 +116,22 @@ def measured_floor_proposals(track, spans, fps, scale, *, weak_floor=None, ancho
             if e.get('short_exit_estimate') and not context_verified:continue
             # A rounded measured contact must agree with its observed center.
             measured=track.get(e['frame'])
-            if measured is not None and measured.get('state')=='det' and math.dist(center,[measured['x'],measured['y']])>10*scale:continue
+            subframe = False
+            if measured is not None and measured.get('state')=='det':
+                sample = [measured['x'],measured['y']]
+                if math.dist(center,sample)>10*scale:
+                    # Compare like timestamps on fast flights. Require the rounded
+                    # sample in the fit and a tight measured bracket for the proxy.
+                    fitted = e.get('rounded_fit_xy')
+                    if (fitted is None or e['frame'] not in fs or fs[split]-fs[split-1]!=1
+                            or not fs[split-1]<exact<fs[split]
+                            or e['fit_residual_px']>2.5*scale
+                            or math.dist(fitted,sample)>2.5*scale):
+                        continue
+                    subframe = True
             fit=dict(center_image_xy=center,contact_frame=exact,support_frames=fs,
                      bracket_frames=[fs[split-1],fs[split]],fit_residual_px=e['fit_residual_px'],
-                     leg_mismatch_px=0.,fit_kind=e['window_policy'])
+                     leg_mismatch_px=0.,fit_kind=e['window_policy'],subframe_proxy=subframe)
             found.append(dict(type='bounce',frame=e['frame'],frame_exact=exact,t=e['t'],
                               source='short_exit_floor' if e.get('short_exit_estimate') else 'measured_rally_floor',image_xy=center,scene_id=span.get('scene_id',0),
                               ground_contact='unconfirmed',ground_evidence='measured_flight_break',

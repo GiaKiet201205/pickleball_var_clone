@@ -75,7 +75,9 @@ def curved_bounce_candidates(points, fps, *, image_width=1280, max_missing=4, di
             center=np.array([cx[0]+cx[1]*at,cy[0]+cy[1]*at+cy[2]*at*at])*scale
             radii=[p['radius_px'] for p in group if p.get('radius_px') is not None]
             frame=float(np.interp(at,t,frames))
-            out.append(dict(frame_exact=frame,frame=round(frame),t=float(times[left-1]+at/60),scene=group[0]['scene'],
+            rounded = np.flatnonzero(frames == round(frame))
+            fitted_sample = (predicted[rounded[0]]*scale).tolist() if rounded.size else None
+            out.append(dict(rounded_fit_xy=fitted_sample,frame_exact=frame,frame=round(frame),t=float(times[left-1]+at/60),scene=group[0]['scene'],
                             ball_center_px=center.tolist(),radius_px=float(np.median(radii)) if len(radii)>=3 else None,
                             ground_contact='candidate',ground_evidence='measured_curved_flight_impulse',
                             fit_residual_px=float(max(residual)*scale),strength=smooth_error/(error+.25),

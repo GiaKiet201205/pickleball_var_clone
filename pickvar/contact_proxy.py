@@ -158,7 +158,7 @@ def estimate_contacts(video,events,ball,detector,width,height,check=None,*,fps=N
     if recover_fitted:
         if fps is None or fps<=0 or spans is None:raise ValueError("Fitted contact requires fps and scene spans")
         for e in events:
-            if int(e["frame"]) in track:continue
+            if int(e["frame"]) in track and not (e.get("measured_fit") or {}).get("subframe_proxy"):continue
             detail={}
             fit=fitted_support(e,track,spans,fps,scale,diagnostics=detail,weak_floor=weak_floor,anchor_conf=anchor_conf)
             recovery_diagnostics[(int(e["frame"]),e["source"])]=detail
@@ -177,11 +177,16 @@ def estimate_contacts(video,events,ball,detector,width,height,check=None,*,fps=N
                 if f not in wanted:continue
                 if image.shape[:2]!=(height,width):raise RuntimeError("Contact video dimensions changed")
                 cache[f]=boxes_at(detector,image)
+                crop=track[f].get("crop_box")
+                if crop is not None:
+                    cache[f].append(crop)
         finally:cap.release()
     rows=[]
     for e in events:
         f=int(e["frame"])
         row=estimate_bottom(e,track.get(f),cache.get(f,[]),scale)
+        if row["status"]=="proposal_track_mismatch" and (e.get("measured_fit") or {}).get("subframe_proxy"):
+            row["status"]="no_measured_center"
         if row["status"]=="no_measured_center" and recover_fitted and e["source"] in ("fitted_side_floor","timed_gap_floor","occluded_gap_floor","measured_rally_floor","short_exit_floor"):
             fit=recover.get((f,e["source"]))
             restored=fitted_bottom(e,fit,track,cache,scale)

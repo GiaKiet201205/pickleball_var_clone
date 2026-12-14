@@ -110,8 +110,10 @@ class BallDetector:
         r = self.model.predict(frame, **kw)[0]
         out = []
         self._last_sizes=[]
+        self._last_boxes=[]
         for b in r.boxes:
             x1, y1, x2, y2 = b.xyxy[0].tolist()
+            self._last_boxes.append((x1,y1,x2,y2,float(b.conf[0])))
             out.append(((x1 + x2) / 2, (y1 + y2) / 2, float(b.conf[0])))
             self._last_sizes.append(((x1+x2)/2,(y1+y2)/2,max(1.,min(x2-x1,y2-y1)/2)))
         return out
@@ -153,6 +155,7 @@ class BallDetector:
 
     def model_candidates(self, frame):
         """Raw model evidence, before any background or motion heuristic."""
+        self._crop_boxes={}
         full=self._predict(frame,self.imgsz)
         self._frame_sizes=list(getattr(self,'_last_sizes',[]))
         tiled=[]
@@ -191,6 +194,40 @@ class BallDetector:
         self.live_ball_path='full_frame'
         return self(frame)
 
+    def _remember_crop(self, x, y, w, h):
+        # Contact verification replays full/tile inference, which cannot
+        # reproduce a measurement from a different crop or confidence.
+        for a,b,c,d,score in getattr(self,'_last_boxes',[]):
+            center = [(a+c)/2+x,(b+d)/2+y]
+            self._crop_boxes[(*center,score)] = dict(
+                center=center,box=[a+x,b+y,c+x,d+y],conf=score,origin="roi",
+                clipped=min(a,b)<1 or c>=w-1 or d>=h-1)
+
+    def highlight_search(self, frame, center, detections):
+        """A highlight only requests inference. Never return the highlight itself."""
+        import math
+        if center is None:
+            return []
+        h,w = frame.shape[:2]
+        scale = w/1280
+        gate = max(4.,8*scale)
+        if any(math.dist(center,p[:2]) <= gate and p[2] >= .15 for p in detections):
+            return []
+        side = min(h,w,max(96,round(192*scale)))
+        x = max(0,min(w-side,round(float(center[0]))-side//2))
+        y = max(0,min(h-side,round(float(center[1]))-side//2))
+        found = self._predict(frame[y:y+side,x:x+side],384)
+        self._remember_crop(x,y,side,side)
+        close = [(a+x,b+y,c) for a,b,c in found if math.dist(center,(a+x,b+y)) <= gate]
+        if not close:
+            return []
+        best = max(close,key=lambda p:p[2])
+        if any(math.dist(best[:2],p[:2])<=6 and p[2]>=best[2] for p in detections):
+            return []
+        self._frame_sizes.extend((a+x,b+y,r) for a,b,r in self._last_sizes
+                                 if math.dist(best[:2],(a+x,b+y))<=1.)
+        return self._filter_static(frame,[best])
+
     def court_search(self, frame, tracker, detections, snapshot):
         """Independent far-court pass, or re-acquire near the last measurement."""
         import numpy as np
@@ -224,6 +261,7 @@ class BallDetector:
         if min(rw,rh)<32:
             return []
         found = self._predict(frame[y0:y0+rh,x0:x0+rw], 1024)
+        self._remember_crop(x0,y0,rw,rh)
         self._frame_sizes.extend((a+x0,b+y0,r) for a,b,r in self._last_sizes)
         extra = []
         for a,b,c in found:
@@ -254,6 +292,8 @@ class BallDetector:
         if np.any(hi-lo < 16):return []
         crop=frame[lo[1]:hi[1],lo[0]:hi[0]]
         found=self._predict(crop,512)
+        if hasattr(self,"_crop_boxes"):
+            self._remember_crop(int(lo[0]),int(lo[1]),crop.shape[1],crop.shape[0])
         self._frame_sizes=getattr(self,'_frame_sizes',[])+[(x+lo[0],y+lo[1],r) for x,y,r in getattr(self,'_last_sizes',[])]
         return self._filter_static(frame, [(float(x+lo[0]),float(y+lo[1]),conf)
                 for x,y,conf in found if conf>=max(.15,getattr(self,'conf',.05))])

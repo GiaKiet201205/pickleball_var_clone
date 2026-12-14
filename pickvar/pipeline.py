@@ -154,6 +154,10 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     check()
     tracker = BallTracker(**acfg["tracker"])
     court_search = view == 'side' and acfg.get('ball_court_search',False) and not use_v2
+    highlight_search = None
+    if court_search and acfg.get('ball_highlight_search',False):
+        from .lime_search import LimeSearch
+        highlight_search = LimeSearch()
     if court_search:
         from .ball_patch import load_prior
         patch_score = load_prior()
@@ -352,6 +356,12 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                     extra = detector.court_search(frame,tracker,dets,near.current)
                     observations['court_search_candidates'] += len(extra)
                     dets = detector._deduplicate(dets+extra)
+                if highlight_search is not None:
+                    center = highlight_search.update(frame,f,scene_id,last_persons)
+                    extra = detector.highlight_search(frame,center,dets)
+                    if extra:
+                        observations['highlight_model_frames'] += 1
+                        dets = detector._deduplicate(dets+extra)
                 cached_dets=list(dets)
             timing['ball'] += time.perf_counter()-tick
             if use_v2:
@@ -382,6 +392,10 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
             if near is not None and near.current:observations["court_detected_frames"]+=1
             if o and o.get('state') == 'det':
                 observations['ball_measured_frames'] += 1
+                if court_search and contact_enabled:
+                    crop_box = detector._crop_boxes.get((o['x'],o['y'],o['conf']))
+                    if crop_box is not None:
+                        o['crop_box'] = crop_box
                 if acfg.get('verify_ground_contacts',True):
                     ground_observations[f]=ball_shadow(frame,[o['x'],o['y']])
                     if view=='side':motion_observations[f]=ball_blur_axis(frame,[o['x'],o['y']])
@@ -493,6 +507,8 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         observations["contact_proxy_frames"]=contact_result["inference_frames"]
         observations["contact_proxy_available"]=sum(r["status"]=="proxy" for r in contact_result["rows"])
         observations["contact_fitted_proxy_available"]=sum(r["status"]=="fitted_proxy" for r in contact_result["rows"])
+    for point in ball:
+        point.pop('crop_box',None)
     full_geometry_result=None;exit_estimates=[]
     if full_geometry_enabled:
         from .paint_geometry import estimate_retained_geometry

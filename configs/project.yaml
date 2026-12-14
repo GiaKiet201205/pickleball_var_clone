@@ -74,6 +74,7 @@ analyze:
   allow_generic_ball_model: false # không tự động thay model bóng bằng COCO
   ball_background_filter: false # bật lại sau khi đo tỷ lệ mất detection
   ball_side_recovery: false # heuristic màu/chuyển động; tắt để chỉ dùng detection được model xác nhận
+  ball_highlight_search: true # Tìm vùng bóng vàng xanh chuyển động, phải có YOLO xác nhận
   ball_court_search: true # Side batch: quét sân xa và tìm lại bóng gần điểm đo cuối
   ball_tiles: true # quét 4 vùng chồng lấn khi full-frame hụt hoặc yếu
   ball_tile_imgsz: 960
