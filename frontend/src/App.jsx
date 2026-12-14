@@ -393,7 +393,7 @@ function App() {
           client_skipped_frames:data.client_skipped_frames,latency_ms:data.round_trip_ms}));
       }});
     streamClient.current=client;
-    if(file && !cameraStream){client.connect();mainVideoRef.current?.play().catch(()=>{});}
+    if(file || cameraStream){client.connect();mainVideoRef.current?.play().catch(()=>{});}
     return ()=>{active=false;client.close();if(streamClient.current===client)streamClient.current=null;};
   },[previewUrl,cameraStream,camera,mode,sessionVersion,useFrameStream,file]);
 
