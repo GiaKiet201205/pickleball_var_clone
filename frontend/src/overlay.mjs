@@ -229,15 +229,3 @@ export function landingCallLabel(call) {
   if (!isBinaryLandingCall(call)) return '';
   return call.verdict==='IN' ? '1 — IN' : '2 — OUT';
 }
-
-// Only draw a live ring on the frame that supplied its coordinates.
-// Pixel tracking is local to the viewer and never contributes to VAR.
-export function liveBallOverlay(annotations,time,pixels) {
-  const annotation=annotationAt(annotations,time);
-  const current=pixels?.at(-1);
-  if(current && Math.abs(time-current.time)<1e-5)
-    return {trail:pixels,ring:current,source:'pixels'};
-  const ring=annotation && Math.abs(time-annotation.time)<1e-5 ? annotation : null;
-  const trail=ballTrail(annotations,time);
-  return {trail:trail.length && time-trail.at(-1).time<=.08 ? trail : [],ring,source:'detector'};
-}
