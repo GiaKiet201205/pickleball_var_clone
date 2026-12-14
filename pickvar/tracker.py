@@ -210,6 +210,7 @@ class BallTracker:
                 or not 0 <= self.acquire_min_conf <= 1):
             raise ValueError('Invalid experimental acquisition settings')
         self._pending=[];self._pending_frame=None
+        self.weak_starts=set()
         self._court_hint=None
         self.q, self.r, self.cell = q, r, cell
         self.kf: Kalman2D | None = None
@@ -255,7 +256,8 @@ class BallTracker:
                     best, best_score = trial, quality
             new.append(best)
         self._pending = new
-        confirmed = [p for p in new if len(p) >= self.acquire_confirm]
+        confirmed = [p for p in new if len(p) >= self.acquire_confirm
+                     and any(d[2] >= self.acquire_min_conf for d in p)]
         if not confirmed:
             return None
         def score(path):
@@ -270,7 +272,9 @@ class BallTracker:
         # A stricter acquisition threshold must not discard weaker
         # measurements while an already-confirmed track is active.
         if self.acquire_min_conf:
-            dets=[d for d in dets if d[2] >= self.acquire_min_conf]
+            dets=[d for d in dets if d[2] >= self.acquire_min_conf
+                  or (self.acquire_confirm and (d[0],d[1]) in self.weak_starts)]
+            self.weak_starts.clear()
         if not dets:
             if self.acquire_confirm:
                 self._pending=[];self._pending_frame=None

@@ -153,6 +153,10 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         detector.prepare_video(video, max_frames=max_frames)
     check()
     tracker = BallTracker(**acfg["tracker"])
+    court_search = view == 'side' and acfg.get('ball_court_search',False) and not use_v2
+    if court_search:
+        from .ball_patch import load_prior
+        patch_score = load_prior()
     tracker.set_frame_size(info["width"],info["height"])
     pose = PoseTracker(
         acfg["pose_model"], acfg["pose_imgsz"], acfg["pose_conf"], device,
@@ -344,6 +348,10 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 if acfg.get('ball_local_recovery', True) or acfg.get('ball_model_roi_recovery',False):
                     extra=detector.recover(frame, tracker, dets)
                     observations["local_recovery_frames"]+=int(bool(extra));dets.extend(extra)
+                if court_search and near is not None and near.current:
+                    extra = detector.court_search(frame,tracker,dets,near.current)
+                    observations['court_search_candidates'] += len(extra)
+                    dets = detector._deduplicate(dets+extra)
                 cached_dets=list(dets)
             timing['ball'] += time.perf_counter()-tick
             if use_v2:
@@ -359,6 +367,13 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 backfill_times[f]=info["frame_time"]
                 v81_court[f] = near.current if near is not None else None
             observations["candidate_frames"]+=int(bool(dets))
+            if court_search and tracker.kf is None and tracker.acquire_confirm:
+                # Only admit plausible weak proposals to motion confirmation.
+                # Never inflate YOLO confidence or raw bounce evidence.
+                tracker.weak_starts = {(x,y) for x,y,c in dets
+                    if tracker.min_candidate_conf <= c < tracker.acquire_min_conf
+                    and patch_score(frame,x,y) >= 0}
+                observations['patch_start_candidates'] += len(tracker.weak_starts)
             o = tracker.update(f, dets)
             if o and o.get('state')=='det' and hasattr(detector,'radius_at'):
                 o['radius_px']=detector.radius_at([o['x'],o['y']])

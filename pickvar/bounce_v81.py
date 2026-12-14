@@ -433,6 +433,40 @@ def final_paddle_flag(event, poses, events, scale, fps):
     return None
 
 
+def stroke_reversal(event, poses, track, scale, fps):
+    """A lateral reversal near an extended arm is unlikely to be a floor bounce."""
+    point = event.get('image_xy')
+    if point is None or not poses:
+        return None
+    f = int(event['frame'])
+    radius = max(2, round(.09*fps))
+    legs = []
+    for sign in (-1,1):
+        samples = [track.get(f+sign*i) for i in range(1,radius+1)]
+        samples = [p for p in samples if p and p.get('state')=='det']
+        if len(samples)<2:
+            return None
+        legs.extend([samples[0],samples[-1]])
+    if len({(p.get('seg'),p.get('scene'),p.get('geometry_epoch')) for p in legs}) != 1:
+        return None
+    a,b,c,d = [np.array([p['x'],p['y']],float) for p in legs]
+    if max(math.dist(a,point), math.dist(c,point)) > 36*scale:
+        return None
+    incoming,outgoing = a-b,d-c
+    if incoming[0]*outgoing[0]>=0 or min(abs(incoming[0]),abs(outgoing[0]))<4*scale:
+        return None
+    for box,kpts,conf in poses:
+        if min(len(kpts),len(conf))<17:
+            continue
+        v = pose_evidence(point,box,kpts,conf)
+        if (v['height']>=20*scale and v['foot_clearance']>.09 and
+                v['wrist'] is not None and v['wrist']<.34 and
+                v['arm'] is not None and v['arm']<.18 and
+                v['ankle'] is not None and v['ankle']>.16):
+            return 'stroke_direction_reversal'
+    return None
+
+
 def temporal_paddle_flag(event, pose_cache, events, scale, fps):
     """Check the contact location across a brief pose dropout.
 
@@ -701,6 +735,11 @@ def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,po
             local_poses={f:pose_cache.get(f,[]) for f in range(e['frame']-radius,e['frame']+radius+1)
                          if any(s['start']<=e['frame']<=s['end'] and s['start']<=f<=s['end'] for s in spans)}
             reason=temporal_paddle_flag(e,local_poses,events,scale,fps)
+            if not reason and rally_recovery:
+                span = next((s for s in spans if s['start']<=e['frame']<=s['end']),None)
+                margin = max(2,round(.09*fps))
+                if span and span['start']+margin<=e['frame']<=span['end']-margin:
+                    reason=stroke_reversal(e,local_poses.get(e['frame'],[]),track,scale,fps)
             if reason:
                 deferred.append(dict(e,proposal_status="deferred",review_reason=reason))
             else:kept.append(e)

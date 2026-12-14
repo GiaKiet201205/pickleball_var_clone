@@ -191,6 +191,48 @@ class BallDetector:
         self.live_ball_path='full_frame'
         return self(frame)
 
+    def court_search(self, frame, tracker, detections, snapshot):
+        """Independent far-court pass, or re-acquire near the last measurement."""
+        import numpy as np
+        if not snapshot or snapshot.get('corner_scope') != 'full' or snapshot.get('orientation') == 'side_on':
+            return []
+        corners = np.asarray(snapshot.get('corners'), float)
+        if corners.shape != (4, 2) or not np.isfinite(corners).all():
+            return []
+        h,w = frame.shape[:2]
+        far = corners[np.argsort(corners[:,1])[:2]]
+        span = np.ptp(far[:,0])
+        if not .1*w < span < .8*w:
+            return []
+        cx,cy = far.mean(axis=0)
+        rw,rh = 1.45*span, .42*h
+        cy += .045*h
+        if tracker.kf is not None and tracker.last_measurement is not None:
+            _,x,y = tracker.last_measurement
+            predicted = np.array([x,y]) + tracker.kf.s[2:] * (tracker.missed+1)
+            if tracker.missed == 0 and any(
+                    c >= .45 and np.linalg.norm(predicted-[a,b]) < .45*tracker.gate_px
+                    for a,b,c in detections):
+                return []
+            # After a direction change the Kalman forecast can overshoot.
+            # Cover the last observation as well as the normal local ROI.
+            if y > cy + .4*rh and tracker.missed <= 4:
+                cx,cy = x,y
+                rw,rh = .40*w,.48*h
+        rw,rh = min(w,round(rw)),min(h,round(rh))
+        x0,y0 = int(np.clip(cx-rw/2,0,w-rw)),int(np.clip(cy-rh/2,0,h-rh))
+        if min(rw,rh)<32:
+            return []
+        found = self._predict(frame[y0:y0+rh,x0:x0+rw], 1024)
+        self._frame_sizes.extend((a+x0,b+y0,r) for a,b,r in self._last_sizes)
+        extra = []
+        for a,b,c in found:
+            x,y = float(a+x0),float(b+y0)
+            if any((x-i)**2+(y-j)**2 <= 36 and score>=c for i,j,score in detections):
+                continue
+            extra.append((x,y,float(c)))
+        return self._filter_static(frame,extra)
+
     def recover(self, frame, tracker, detections):
         """Rescan a bounded local region only when the main pass loses the ball."""
         import numpy as np

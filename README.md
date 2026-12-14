@@ -60,3 +60,9 @@ Không ghi đè weights cũ. Giữ video validation riêng, không chọn model 
 
 ## Phạm vi camera
 Web, phân tích video, luồng live và dataset mới chỉ dùng Side. `auto` cũ được ánh xạ về Side; không tự chuyển sang Top. Dữ liệu/weights và các hàm hình học Top cũ được giữ để phục hồi và đọc kết quả trước đây, không dùng trong luồng Side mặc định. Dataset hiện hữu không tự bị xóa hoặc tạo lại; chạy `python scripts/04_prepare_dataset.py --name ball_all_video --val-video validation --overwrite` nếu muốn tái tạo tập chỉ gồm Side. Mô hình cũ đã huấn luyện với Top vẫn giữ nguyên.
+
+### Kiểm tra khả năng bám bóng hai nửa sân
+
+Khi phân tích video tải lên bằng camera Side, `side_court_scope: full` cho phép xét cả hai nửa sân. Với tracker legacy, `ball_court_search: true` bổ sung một lượt YOLO trên vùng sân xa hoặc vùng quanh vị trí đo gần nhất khi mất dấu. Có thể tắt riêng tùy chọn này để so tốc độ và số lần bắt lại bóng trên cùng video. Theo dõi `court_search_candidates` và `patch_start_candidates` trong thống kê. Các số đếm này là ứng viên, không phải số bóng nảy đúng.
+
+Bộ lọc phụ `pickvar/ball_patch.json` chỉ hỗ trợ khởi tạo quỹ đạo có chuyển động và ít nhất một điểm đủ độ tin cậy. Vẫn cần model bóng và pose cục bộ. Để huấn luyện lại bộ lọc, cài scikit-learn và chạy `python -m scripts.train_ball_patch`. Trên dữ liệu Side trong ball_all_video, AUC đạt 0,964 với 168 tâm bóng và 1.340 điểm sáng lấy mẫu làm đối chứng ở tập val. Cần video gốc cùng nhãn chạm sân/cú đánh để đánh giá độ chính xác IN/OUT và tỷ lệ bỏ sót theo nửa sân.
