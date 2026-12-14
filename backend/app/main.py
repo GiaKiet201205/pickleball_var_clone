@@ -330,6 +330,7 @@ class LiveEventSummary:
         ball = finalize_track(raw, tracker['max_interp'], tracker['min_seg_len'])
         events = restrict_events_to_scenes(compute_events(ball, players, court, fps, view, cfg),analysis_spans)
         if frame_times is not None:events=timestamp_stream_events(events,ball,frame_times,fps)
+        candidates=[]
         if engine_candidates is not None:
             # A kink is a candidate, not proof of contact. Run the same
             # racket/occlusion/shadow and measured-flight checks as before.
@@ -375,7 +376,7 @@ class LiveEventSummary:
             public = dict(event)
             # The v2 engine confirms after enough later measurements. Settle
             # early only when independent ground-contact checks also pass.
-            engine_confirmed=engine_candidates is not None and event.get("ground_contact") in ("confirmed","estimated") and any(e.get("engine_status")=="confirmed" and e.get("type")=="bounce" and same_floor_contact(event,e,fps) for e in engine_candidates)
+            engine_confirmed=engine_candidates is not None and event.get("ground_contact") in ("confirmed","estimated") and any(e.get("engine_status")=="confirmed" and e.get("type")=="bounce" and same_floor_contact(event,e,fps) for e in candidates)
             settled=event["frame_exact"]<=cutoff or engine_confirmed
             public["event_status"]="settled" if settled else "provisional"
             if event.get('scene_id')!=self.scene_id:
