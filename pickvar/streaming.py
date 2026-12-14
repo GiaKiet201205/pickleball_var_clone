@@ -318,6 +318,7 @@ class FrameStreamAnalyzer:
             if packet is not None:
                 point=dict(packet['point']) if packet['point'] else None
                 self.engine_events=packet['engine_events'];self.raw=deque(dict(p) for p in packet['raw'])
+                self.visual_samples.update(packet.get('visual_samples',{}));self.motion_samples.update(packet.get('motion_samples',{}))
             elif multi:
                 self.engine_clock[engine_f]=f
                 # Supply only already observed poses; never read a future frame.
@@ -352,9 +353,15 @@ class FrameStreamAnalyzer:
                         self.raw.extend(anchored_pixel_samples(header.get('ball_pixels'),self.raw[-1] if self.raw else None,point))
                     self.raw.append(point)
             if self.lane=='ball':
+                if point and point.get('state')=='det' and acfg.get('verify_ground_contacts',True):
+                    from .ground_contact import ball_shadow,ball_blur_axis
+                    self.visual_samples[f]=ball_shadow(frame,[point['x'],point['y']])
+                    self.motion_samples[f]=ball_blur_axis(frame,[point['x'],point['y']])
                 keep_after=t-7.
                 while self.raw and self.raw[0]['t']<keep_after:self.raw.popleft()
                 self.clock={k:v for k,v in self.clock.items() if v['time']>=keep_after}
+                self.visual_samples={k:v for k,v in self.visual_samples.items() if k in self.clock}
+                self.motion_samples={k:v for k,v in self.motion_samples.items() if k in self.clock}
                 annotation=dict(frame=round(t*source_fps),time=t,fps=source_fps,sample_fps=self.sample_fps,
                     transport='frames',live_v2=multi,ball_independent=True,
                     ball=[point['x'],point['y']] if point else None,
@@ -364,14 +371,15 @@ class FrameStreamAnalyzer:
                 if snapshot is not None:annotation.update(court_corners=snapshot['corners'],court_time=context.get('time'))
                 return dict(type='frame_result',lane='ball',epoch=epoch,sequence=header['sequence'],annotation=annotation,
                     source_time=t,source_fps=source_fps,frame_processing_ms=round((time.perf_counter()-tick)*1000,1),
-                    received_fps=round(1/float(np.median(self.intervals)),2) if self.intervals else 0,
+                    received_fps=round(1/float(np.mean(self.intervals)),2) if self.intervals else 0,
                     coverage_limited=sparse or self.sample_fps<source_fps*.6,
                     ball_diagnostics=dict(received_frames=self.frames_seen,candidate_frames=self.ball_candidate_frames,
                         measured_frames=self.ball_measured_frames,candidates=self.ball_candidate_count,
                         global_passes=self.global_passes,roi_passes=self.roi_passes,search_passes=self.search_passes),
                     _scene_packet=dict(sample=f,sample_fps=self.sample_fps,point=point,detections=dets,
-                        raw=list(self.raw),clock=dict(self.clock),engine_events=list(self.engine_events)))
-            if accepted and self.cfg['analyze'].get('verify_ground_contacts',True):
+                        raw=list(self.raw),clock=dict(self.clock),engine_events=list(self.engine_events),
+                        visual_samples=dict(self.visual_samples),motion_samples=dict(self.motion_samples)))
+            if packet is None and accepted and self.cfg['analyze'].get('verify_ground_contacts',True):
                 from .ground_contact import ball_shadow,ball_blur_axis
                 self.motion_samples[f]=ball_blur_axis(frame,[point['x'],point['y']]) if point and point.get('state')=='det' else None
                 self.visual_samples[f]=ball_shadow(frame,[point['x'],point['y']]) if point and point.get('state')=='det' else None
@@ -449,7 +457,7 @@ class FrameStreamAnalyzer:
         elapsed=time.perf_counter()-tick
         return dict(_scene_context=dict(epoch=epoch,time=t,projection=self.projections.get(f),primary_view=self.primary.status() if self.primary else None,scene_id=self.primary.scene_id if self.primary else 0),type='frame_result',epoch=epoch,sequence=header['sequence'],annotation=annotation,events_delta=added,provisional_events=preview,
                     effective_camera=self.camera,source_time=t,source_fps=source_fps,sample_fps=self.sample_fps,
-                    frame_processing_ms=round(elapsed*1000,1),received_fps=round(1/float(np.median(self.intervals)),2) if self.intervals else 0,coverage_limited=sparse or self.sample_fps<source_fps*.6,
+                    frame_processing_ms=round(elapsed*1000,1),received_fps=round(1/float(np.mean(self.intervals)),2) if self.intervals else 0,coverage_limited=sparse or self.sample_fps<source_fps*.6,
                     ball_diagnostics=dict(received_frames=self.frames_seen,candidate_frames=self.ball_candidate_frames,measured_frames=self.ball_measured_frames,candidates=self.ball_candidate_count,court_rejected_frames=self.court_rejected_frames,global_passes=self.global_passes,roi_passes=self.roi_passes,search_passes=self.search_passes,static_camera_hold=self.static_court is not None),
                     near_court_status=self.near.status() if self.near else dict(ready=False,message='Đang tìm góc sân trên khung hiện tại.'),
                     snapshot=dict(camera=self.camera,mode=self.mode,meta=dict(width=frame.shape[1],height=frame.shape[0],fps=source_fps,calibrated=False,

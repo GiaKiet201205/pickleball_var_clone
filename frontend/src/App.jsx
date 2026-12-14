@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { analysisClientId,nextAnalysisSequence } from "./analysisSession.mjs";
 import { PixelBallTrail } from "./pixelBallTrail.mjs";
-import { annotationAt, ballTrail, peopleAnnotationAt, courtAnnotationAt, stampEventArrivals, visibleLineCall, liveLandingDisplays, mergeLandingDisplays, isBinaryLandingCall, landingCallLabel, ballRingRadius, resultLandingCalls } from "./overlay.mjs";
+import { annotationAt, currentLiveBall, ballTrail, peopleAnnotationAt, courtAnnotationAt, stampEventArrivals, visibleLineCall, liveLandingDisplays, mergeLandingDisplays, isBinaryLandingCall, landingCallLabel, ballRingRadius, resultLandingCalls } from "./overlay.mjs";
 import { API_BASE, getHealth, startAnalysis, getAnalysis, cancelAnalysis } from "./api.js";
 import { FrameStreamClient,frameSocketUrl,upsertAnnotation,mergeStreamEvents } from "./frameStream.mjs";
 import ReplayPanel from "./ReplayPanel.jsx";
@@ -213,8 +213,7 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
     context.stroke();
   }
   // A current measurement is distinct from an interpolated/predicted location.
-  const pixelBall=pixelPath?.at(-1);
-  const ring=pixelBall && mediaTime-pixelBall.time<=.04 ? pixelBall : annotation;
+  const ring=live ? currentLiveBall(annotations,mediaTime,pixelPath) : annotation;
   const ringFresh=ring?.transport!=='frames' || mediaTime-ring.time<=Math.max(.04,1/(ring.fps || 30));
   if(ringFresh && ring?.ball && (ring.ball_state==='det' || ring.ball_state==='interp' && ring.ball_bracketed)){
     const [bx,by]=ring.ball;
@@ -458,8 +457,8 @@ function App() {
           pendingJob.analysis_fps=data.received_fps || 1000/Math.max(1,data.frame_processing_ms);
           pendingJob.latency_ms=data.round_trip_ms;
         }
-        if(performance.now()-lastUI>=200)flushUI();
-        else if(uiTimer===null)uiTimer=setTimeout(flushUI,200-(performance.now()-lastUI));
+        if(data.events_delta?.length || data.provisional_events?.length || performance.now()-lastUI>=100){clearTimeout(uiTimer);flushUI();}
+        else if(uiTimer===null)uiTimer=setTimeout(flushUI,100-(performance.now()-lastUI));
       }});
     streamClient.current=client;
     if(file && !cameraStream){client.connect();mainVideoRef.current?.play().catch(()=>{});}

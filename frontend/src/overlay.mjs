@@ -100,6 +100,22 @@ export function annotationAt(annotations, time) {
 
 // Only measured history from this rally; seeking and missing detections cannot
 // join unrelated positions or extend a guessed flight across an occlusion.
+export function currentLiveBall(annotations,time,pixelPath) {
+  const px=pixelPath?.at(-1);
+  if(px?.ball && px.time<=time+1e-5 && time-px.time<=.04)return px;
+  let lo=0,hi=annotations.length;
+  while(lo<hi){const mid=(lo+hi)>>>1;if(annotations[mid].time<=time+1e-5)lo=mid+1;else hi=mid;}
+  const epoch=annotations[lo-1]?.epoch;
+  for(let i=lo-1;i>=0 && time-annotations[i].time<=.12;i--){
+    const a=annotations[i];
+    if(a.epoch!==epoch || a.court_scene_reset)return null;
+    if(!Object.prototype.hasOwnProperty.call(a,'ball'))continue;
+    if(!a.ball || a.ball_state!=='det')return null;
+    return time-a.time<=Math.min(.04,1.1/(a.fps||30)) ? a : null;
+  }
+  return null;
+}
+
 export function ballTrail(annotations, time, duration = .28) {
   let low=0,high=annotations.length;
   while(low<high){const mid=(low+high)>>>1;if(annotations[mid].time<=time+1e-5)low=mid+1;else high=mid;}

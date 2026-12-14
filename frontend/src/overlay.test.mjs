@@ -230,3 +230,14 @@ test('split lane holds court through missing scene and delayed ball context; exp
  assert.equal(courtAnnotationAt([a,ball(2,{epoch:1})],2.1),null);
  assert.deepEqual(courtAnnotationAt([a,scene(2,{court_scene_reset:true}),ball(2.1)],2.2).court_corners,corners);
 });
+
+test('live ring uses fresh ball samples and ignores scene-only annotations',async()=>{
+ const {currentLiveBall}=await import('./overlay.mjs');
+ const a={time:1,epoch:0,fps:30,ball:[10,20],ball_state:'det'};
+ assert.equal(currentLiveBall([a,{time:1.01,epoch:0}],1.02),a);
+ assert.equal(currentLiveBall([a],1.1),null);
+ assert.equal(currentLiveBall([a,{time:1.01,epoch:0,ball:null}],1.02),null);
+ assert.equal(currentLiveBall([a,{time:1.01,epoch:0,court_scene_reset:true}],1.02),null);
+ const px={time:1.1,ball:[20,30]};
+ assert.equal(currentLiveBall([a],1.1,[px]),px);
+});

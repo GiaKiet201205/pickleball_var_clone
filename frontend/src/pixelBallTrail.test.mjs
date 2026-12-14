@@ -39,3 +39,13 @@ test('an unrelated larger moving object with the ball color cannot take its trac
  const image=patch([[25,18,[240,240,0],9]]);
  assert.equal(findMovingBall(image,patch(),[28,21],{radius:25,expectedArea:9,expectedColor:[Math.SQRT1_2,Math.SQRT1_2,0]}),null);
 });
+
+test('single bright pixel only accepted for anchored tiny ball with a tight gate',()=>{
+ const before={width:20,height:20,data:new Uint8ClampedArray(1600)};
+ const now={width:20,height:20,data:before.data.slice()};
+ now.data.set([240,240,200,255],4*(10*20+10));
+ assert.equal(findMovingBall(now,before,[10,10],{radius:8,expectedArea:2}),null);
+ const hit=findMovingBall(now,before,[10,10],{radius:8,expectedArea:2,allowTiny:true});
+ assert.ok(hit && hit.x===10 && hit.y===10);
+ assert.equal(findMovingBall(now,now,[10,10],{radius:8,expectedArea:2,allowTiny:true}),null);
+});

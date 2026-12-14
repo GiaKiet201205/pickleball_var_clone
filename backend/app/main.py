@@ -1006,7 +1006,7 @@ async def live_frames(websocket: WebSocket):
                     stream_full_ball_interval_s=float(acfg.get('live_full_ball_interval_s',.25)))
         ball_cfg=copy.deepcopy(cfg);ball_cfg['analyze']['stream_lane']='ball'
         scene_cfg=copy.deepcopy(cfg);scene_cfg['analyze']['stream_lane']='scene'
-        scene_cfg['analyze']['stream_summary_interval_s']=.3
+        scene_cfg['analyze']['stream_summary_interval_s']=.15
         session=FrameStreamAnalyzer(ball_cfg,camera,mode,LiveEventSummary,labels)
         scene=FrameStreamAnalyzer(scene_cfg,camera,mode,LiveEventSummary,labels)
         send_lock=asyncio.Lock();scene_ready=asyncio.Event()

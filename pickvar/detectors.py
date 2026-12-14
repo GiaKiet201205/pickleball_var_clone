@@ -230,6 +230,12 @@ class BallDetector:
             self.live_ball_path='search_tile'
         else:self.live_ball_path='measured_crop'
         x,y,x2,y2=roi
+        # Keep small far-court balls at original pixel resolution and upsample
+        # only the local crop; do not increase the number of model calls.
+        if prediction is not None:
+            last_radius=self.radius_at([cx,cy]) if hasattr(self,'radius_at') else None
+            if last_radius is not None and 0<last_radius<=2.5:
+                roi_imgsz=max(roi_imgsz,640)
         points=[(float(px+x),float(py+y),c) for px,py,c in self._predict(frame[y:y2,x:x2],roi_imgsz)]
         self._frame_sizes=[(px+x,py+y,r) for px,py,r in getattr(self,'_last_sizes',[])]
         return self._filter_static(frame,points)
