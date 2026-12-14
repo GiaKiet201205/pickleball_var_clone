@@ -88,8 +88,9 @@ def _detect_baseline_lines(frame,view='side',shadow_lines=False):
         if abs(denom)<1e-5:return None
         y=(a*d+b)/denom
         return np.array([c*y+d,y],np.float32)
+    samples=np.linspace(0.,1.,100)[:,None]
     def support(a,b):
-        points=np.linspace(a,b,100)
+        points=a+(b-a)*samples
         valid=(points[:,0]>=0)&(points[:,0]<width)&(points[:,1]>=0)&(points[:,1]<height)
         if valid.mean()<.95:return 0.
         pts=np.rint(points[valid]).astype(int)
@@ -107,6 +108,9 @@ def _detect_baseline_lines(frame,view='side',shadow_lines=False):
                 # Main baseline broadcasts can fill almost the entire frame.
                 if not width*.35<near_width<width*(.95 if overhead else .995):continue
                 if abs((bl[0]+br[0])/2-width/2)>width*.18:continue
+                # The near edge is independent of every far candidate.
+                near_support=support(br,bl)
+                if near_support<.60:continue
                 for top in far:
                     tl,tr=intersection(top,l),intersection(top,r)
                     if tl is None or tr is None:continue
@@ -118,8 +122,13 @@ def _detect_baseline_lines(frame,view='side',shadow_lines=False):
                     if (corners[:,0].min()<0 or corners[:,0].max()>=width or corners[:,1].min()<height*(.02 if overhead else .1)
                             or corners[:,1].max()>=height*.96):continue
                     if not cv2.isContourConvex(corners.astype(np.int32)):continue
-                    outer=[support(tl,tr),support(tr,br),support(br,bl),support(bl,tl)]
-                    if outer[0]<.40 or outer[2]<.60 or min(outer[1],outer[3])<.40:continue
+                    far_support=support(tl,tr)
+                    if far_support<.40:continue
+                    right_support=support(tr,br)
+                    if right_support<.40:continue
+                    left_support=support(bl,tl)
+                    if left_support<.40:continue
+                    outer=[far_support,right_support,near_support,left_support]
                     inverse=cv2.getPerspectiveTransform(target,corners)
                     def projected(points):
                         return cv2.perspectiveTransform(np.float32(points).reshape(-1,1,2),inverse).reshape(-1,2)

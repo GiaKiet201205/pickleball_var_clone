@@ -248,14 +248,16 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 small=cv2.cvtColor(cv2.resize(frame,(64,36)),cv2.COLOR_BGR2GRAY).astype(float)
                 delta=np.abs(small-primary.previous) if primary.previous is not None else None
                 cut=delta is not None and (delta.mean()>12 and np.percentile(delta,90)>40)
-                if due and not cut and primary.accepted and near.current and not near.current.get('geometry_held') and near._stable_corners is not None and f-last_full_court<max(1,round(fps*3)):
+                if due and not cut and primary.accepted and near.current and near._stable_corners is not None and f-last_full_court<max(1,round(fps*3)):
                     from .court_alignment import verify_locked_court
                     from .court_detection import DetectedCourt
                     corners=near._stable_corners.copy()
-                    if verify_locked_court(frame,corners):
+                    normalized=corners/np.asarray([frame.shape[1],frame.shape[0]])
+                    matches_reference=primary.reference is not None and float(np.linalg.norm(normalized-primary.reference,axis=1).mean())<.08
+                    if matches_reference and verify_locked_court(frame,corners):
                         previous=primary.detected
                         quality=float(near.current.get('quality',.65))
-                        uncertainty=max(4.,float(previous.pixel_uncertainty)) if previous is not None else 8.
+                        uncertainty=max(8.,float(previous.pixel_uncertainty)) if previous is not None else 8.
                         accepted=primary.update(f,frame,detected=DetectedCourt(corners,quality,{},uncertainty),local_verified=True)
                         local_court=bool(accepted and primary.last_check==f)
                         observations['court_local_checks']+=int(local_court)
