@@ -7,7 +7,7 @@ class Socket {
 }
 function setup(options={}) {
  const socket=new Socket(),results=[];
- const client=new FrameStreamClient({...options,url:'ws://test/api/live',camera:'top',mode:'doubles',socketFactory:()=>socket,encode:async()=>new Uint8Array([1,2]).buffer,onResult:x=>results.push(x),now:()=>1});
+ const client=new FrameStreamClient({...options,url:'ws://test/api/live',camera:'top',mode:'doubles',socketFactory:()=>socket,encode:options.encode || (async()=>new Uint8Array([1,2]).buffer),onResult:x=>results.push(x),now:()=>1});
  const video={paused:false,ended:false,seeking:false,videoWidth:100,currentTime:0,pause(){throw Error('must not pause playback');},play(){throw Error('must not control playback');}};
  client.connect();socket.onopen();socket.message({type:'ready'});return {client,socket,video,results};
 }
