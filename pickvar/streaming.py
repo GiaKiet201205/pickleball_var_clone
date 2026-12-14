@@ -64,7 +64,7 @@ class FrameStreamAnalyzer:
         self.cfg['analyze'].setdefault('player',{})['player_count']=2 if mode=='singles' else 4
         self.summary_factory=summary_factory;self.label_assigner=label_assigner;self.models_factory=models_factory
         self.event_cfg=copy.deepcopy(self.cfg);self.summary=summary_factory();self.models=None;self.identity=None;self.votes=[];self.sample=-1;self.epoch=None
-        self.previous_t=None;self.last_full_ball_t=None;self.last_people_t=None;self.tracking_fps=None;self.previous_shape=None;self.clock={};self.visual_samples={};self.motion_samples={};self.raw=deque();self.people={};self.projections={};self.spans=[]
+        self.previous_t=None;self.last_full_ball_t=None;self.last_people_t=None;self.last_people_full_t=None;self.tracking_fps=None;self.previous_shape=None;self.clock={};self.visual_samples={};self.motion_samples={};self.raw=deque();self.people={};self.projections={};self.spans=[]
         self.labels={};self.tracked=Counter();self.events=[];self.event_cursor=0;self.heat=Counter()
         self.intervals=deque(maxlen=20);self.sample_fps=30.;self.started=time.perf_counter();self.frames_seen=0
         self.max_seen_time=-1.;self.review_until=-1.;self.primary=None;self.near=None;self.previous_small=None
@@ -98,7 +98,7 @@ class FrameStreamAnalyzer:
         if self.identity:self.identity.reset_motion()
         self.visual_samples.clear();self.motion_samples.clear();self.raw.clear();self.people.clear();self.projections.clear();self.spans.clear();self.intervals.clear()
         self.previous_t=None;self.previous_small=None
-        self.last_full_ball_t=None;self.last_people_t=None
+        self.last_full_ball_t=None;self.last_people_t=None;self.last_people_full_t=None
         if self.models:
             self.tracker.kf=None;self.tracker.last_measurement=None;self.tracker._static.clear();self.tracker._pending=[];self.tracker._pending_frame=None
             pose=self.models[1];pose.tracker.tracks.clear();pose.tracker.previous_gray=None
@@ -165,7 +165,7 @@ class FrameStreamAnalyzer:
             self.near.reset_geometry()
         accepted=self.camera is not None
         if self.primary is not None:
-            self.primary.fps=self.sample_fps;self.primary.interval=max(1,round(self.sample_fps*(.25 if self.near.stabilize else .5)))
+            self.primary.fps=self.sample_fps;self.primary.interval=max(1,round(self.sample_fps*(float(self.cfg['analyze'].get('stream_court_interval_s',.25)) if self.near.stabilize else .5)))
             accepted=self.primary.update(f,frame)
             if self.primary.changed:
                 self.near.reset_geometry()
@@ -175,6 +175,7 @@ class FrameStreamAnalyzer:
         sparse=gap is not None and gap>float(self.cfg['analyze'].get('stream_max_observation_gap',.45))
         if sparse and self.models:
             self.tracker.kf=None;self.tracker.last_measurement=None;self.tracker._static.clear();self.tracker._pending=[];self.tracker._pending_frame=None
+        acfg=self.cfg['analyze'];realtime=bool(acfg.get('stream_realtime',False))
         point=None;persons=[];current_labels={}
         if accepted:
             detector,pose=self.models[:2]
@@ -197,12 +198,16 @@ class FrameStreamAnalyzer:
                 if cut or sparse or self.primary and self.primary.changed:detector.side_recovery.previous=None
             self.tracker.current_dt=max(.01,gap*self.tracking_fps) if gap is not None else 1.
             force_models=cut or sparse or bool(self.primary and self.primary.changed)
-            refresh_ball=force_models or self.last_full_ball_t is None or t-self.last_full_ball_t>=.25 or self.camera=='side' and self.tracker.kf is None
-            if callable(getattr(type(detector),'stream_frame',None)):
+            refresh_ball=force_models or self.last_full_ball_t is None or t-self.last_full_ball_t>=float(acfg.get('stream_full_ball_interval_s',.25)) or self.camera=='side' and self.tracker.kf is None
+            bounded=realtime and callable(getattr(type(detector),'realtime_frame',None))
+            if bounded:
+                dets=detector.realtime_frame(frame,self.tracker,force_full=refresh_ball)
+                if detector.live_ball_path=='full_frame':self.last_full_ball_t=t
+            elif callable(getattr(type(detector),'stream_frame',None)):
                 dets=detector.stream_frame(frame,self.tracker,force_full=refresh_ball)
                 if detector.live_ball_path=='full_frame':self.last_full_ball_t=t
             else:dets=detector(frame)
-            if self.cfg['analyze'].get('ball_local_recovery',True) or self.cfg['analyze'].get('ball_model_roi_recovery',False):dets.extend(detector.recover(frame,self.tracker,dets))
+            if not bounded and (acfg.get('ball_local_recovery',True) or acfg.get('ball_model_roi_recovery',False)):dets.extend(detector.recover(frame,self.tracker,dets))
             point=self.tracker.update(t*self.tracking_fps,dets,dt=self.tracker.current_dt)
             if point:
                 if point.get('state')=='det' and callable(getattr(type(detector),'radius_at',None)):
@@ -221,7 +226,12 @@ class FrameStreamAnalyzer:
                 pose.tracker.prefer_observed_slots=True
             fresh_people=force_models or self.last_people_t is None or t-self.last_people_t>=float(self.cfg['analyze'].get('stream_pose_interval_s',.20))
             if fresh_people:
-                persons=pose.stream_frame(frame,ball_detections=dets) if callable(getattr(type(pose),'stream_frame',None)) else pose(frame,ball_detections=dets)
+                full_people=force_models or self.last_people_full_t is None or t-self.last_people_full_t>=1.2
+                if realtime and not full_people and self.view=='side' and callable(getattr(type(pose),'realtime_frame',None)):
+                    persons=pose.realtime_frame(frame,ball_detections=dets)
+                else:
+                    persons=pose.stream_frame(frame,ball_detections=dets) if callable(getattr(type(pose),'stream_frame',None)) else pose(frame,ball_detections=dets)
+                    self.last_people_full_t=t
                 self.last_people_t=t
             else:
                 pose.prepare_frame(frame);pose._ball_detections=dets
