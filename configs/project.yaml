@@ -97,12 +97,17 @@ analyze:
   batch_use_pose: true # giữ hỗ trợ lọc bóng bị che; false để đo tốc độ ball-only
   stream_pose_interval_s: 0.20
   # Fast WebSocket live profile; offline V8.2 retains the larger input sizes.
-  live_fast_search: false # restore full-quality ball recovery; opt into speed profile only after measuring
-  live_ball_imgsz: 1536
-  live_ball_tile_imgsz: 960
-  live_pose_imgsz: 960
-  live_pose_interval_s: 0.35
+  live_multi_ball: true # supplied causal LiveBallEngine
+  live_fast_search: false # legacy fallback if live_multi_ball=false
+  live_ball_conf: 0.05
+  live_roi_imgsz: 512
+  live_ball_imgsz: 1280 # only periodic global search, not every frame
+  live_ball_tile_imgsz: 960 # legacy fallback
+  live_pose_imgsz: 640
+  live_pose_interval_s: 0.50
   live_court_interval_s: 0.50
+  live_static_check_s: 1.0
+  live_track_gap_s: 0.65
   live_full_ball_interval_s: 0.25
   player:
     person_model: yolo11s.pt # nhẹ hơn; người không phải mục tiêu chính
