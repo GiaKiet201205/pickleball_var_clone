@@ -75,7 +75,7 @@ export class PixelBallTrail {
     this.points=this.points.filter(p=>current.time-p.time<1);
   }
   seed(annotation){
-    if(annotation.primary_view?.accepted===false){this.enabled=false;this.tracking=false;this.points=[];return;}
+    if(annotation.primary_view?.accepted===false && !annotation.ball_independent){this.enabled=false;this.tracking=false;this.points=[];return;}
     if(!annotation.ball || annotation.ball_state!=='det' || !this.frames.length)return;
     this.backendSamples=this.backendSamples.filter(p=>annotation.time-p.time<.4 && p.ball_seg===annotation.ball_seg && p.time<annotation.time);
     this.backendSamples.push(annotation);
