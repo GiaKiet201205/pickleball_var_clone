@@ -96,6 +96,13 @@ analyze:
   contact_bounds_policy: true # Điểm chạm trong sân/chạm biên = IN; ngoài polygon sân = OUT
   batch_use_pose: true # giữ hỗ trợ lọc bóng bị che; false để đo tốc độ ball-only
   stream_pose_interval_s: 0.20
+  # Fast WebSocket live profile; offline V8.2 retains the larger input sizes.
+  live_ball_imgsz: 1280
+  live_ball_tile_imgsz: 768
+  live_pose_imgsz: 640
+  live_pose_interval_s: 0.35
+  live_court_interval_s: 0.50
+  live_full_ball_interval_s: 0.35
   player:
     person_model: yolo11s.pt # nhẹ hơn; người không phải mục tiêu chính
     person_imgsz: 640
