@@ -638,6 +638,7 @@ def _run_analysis(
                 changes['source_fps']=fps
                 event_work_s+=time.perf_counter()-event_started
                 if buffered:
+                    changes['court_checks']=video_meta.get('sequential_court_checks',{})
                     stage=video_meta.get('sequential_timing',{})
                     ms=lambda value:round(1000*value/max(1,frame+1),2)
                     stages={key:ms(stage.get(key,0.)) for key in ('decode','court','ball','players','paint')}

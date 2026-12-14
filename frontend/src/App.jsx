@@ -505,10 +505,10 @@ function App() {
   useEffect(()=>{
     const video=mainVideoRef.current;
     if(!useBuffered || !previewUrl || !video)return;
-    video.pause();
+    video.pause();video.playbackRate=1;
     setPrepared({ahead:0,required:10,canStart:false,started:false,interrupted:false});
     const control=new PreparedPlayback(video,next=>setPrepared(previous=>(
-      previous.canStart===next.canStart && previous.started===next.started && previous.interrupted===next.interrupted &&
+      previous.canStart===next.canStart && previous.slowerRate===next.slowerRate && previous.started===next.started && previous.interrupted===next.interrupted &&
       Math.abs(previous.ahead-next.ahead)<.2 && previous.required===next.required ? previous : next
     )));
     playbackController.current=control;
@@ -707,10 +707,12 @@ function App() {
             {useFrameStream && job?.ball_diagnostics && <p className="near-court-status">Bóng: {job.ball_diagnostics.measured_frames}/{job.ball_diagnostics.received_frames} frame bám được · YOLO có ứng viên: {job.ball_diagnostics.candidate_frames} · Chưa thấy sân: {job.ball_diagnostics.court_rejected_frames} · ROI: {job.ball_diagnostics.roi_passes || 0} · Quét toàn cảnh: {job.ball_diagnostics.global_passes || 0} · Tìm lại: {job.ball_diagnostics.search_passes || 0}{job.ball_diagnostics.static_camera_hold ? ' · Sân ổn định' : ''}</p>}
             {useBuffered && !prepared.started && <div className="video-actions">
               <button type="button" className="text-button" disabled={!prepared.canStart || job?.state==='failed'} onClick={()=>playbackController.current?.start()}>{prepared.interrupted?'Tiếp tục VAR':'Bắt đầu VAR'}</button>
-              <span>{prepared.canStart ? 'AI đã sẵn sàng' : Number.isFinite(prepared.required) ? `Đã chuẩn bị ${prepared.ahead.toFixed(1)} / ${prepared.required.toFixed(1)} giây dữ liệu` : 'Đang đo tốc độ AI và đọc video'}</span>
+              <span>{prepared.canStart ? 'AI đã sẵn sàng phát 1×' : Number.isFinite(prepared.required) ? `Đã chuẩn bị ${prepared.ahead.toFixed(1)} / ${prepared.required.toFixed(1)} giây cho tốc độ 1×` : 'Đang đo tốc độ AI và đọc video'}</span>
+              {!prepared.canStart && prepared.slowerRate>0 && <button type="button" className="text-button" onClick={()=>playbackController.current?.start(prepared.slowerRate)}>Bắt đầu VAR · {prepared.slowerRate}× (chạy liên tục)</button>}
             </div>}
             {useBuffered && job?.analysis_fps>0 && <div className="progress-label"><span>AI {job.analysis_fps.toFixed(1)} / {Number(job.source_fps || 0).toFixed(1)} FPS · đệm {Math.max(0,(job.ready_through || 0)-mediaTime).toFixed(1)}s</span><span>{job.ready_frames || 0}/{job.processed_frames || 0} frame sẵn sàng · {job.buffered_measured_frames || 0} điểm bóng đo</span></div>}
             {useBuffered && job?.state==='processing' && job?.analysis_fps>0 && job.analysis_fps<job.source_fps && !prepared.started && <p className="near-court-status">AI chưa đạt tốc độ nguồn; cần chuẩn bị thêm trước khi phát để không mất nhận diện giữa trận.</p>}
+            {useBuffered && job?.court_checks && <p className="near-court-status">Sân: {job.court_checks.court_local_checks || 0} lần kiểm tra vạch nhanh · {job.court_checks.court_full_checks || 0} lần quét toàn sân</p>}
             {useBuffered && job?.stage_ms && <p className="near-court-status">Trung bình mỗi frame: {Object.entries(job.stage_ms).map(([k,v])=>({decode:'đọc',court:'sân',ball:'bóng',players:'người',events:'sự kiện',paint:'vạch sơn',other:'khác'}[k] || k)+': '+v.toFixed(1)+' ms').join(' · ')}</p>}
             {file && job?.transport==='batch' && <div className="progress-area">
               <div className="progress-label"><span>{job.stage || 'Đang chuẩn bị phân tích'}</span><b>{job.progress || 0}%</b></div>

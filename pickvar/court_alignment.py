@@ -23,15 +23,18 @@ class CourtPaintScore:
         paint = ((hsv[:, :, 1] < 115) & (hsv[:, :, 2] > 125) & (contrast >= 7)).astype(np.uint8)
         self.distance = cv2.distanceTransform(1 - paint, cv2.DIST_L2, 3)
 
-    def score(self, corners):
+    def line_support(self, corners):
         c = np.asarray(corners, np.float32) * self.scale
         if c.shape != (4, 2) or not np.isfinite(c).all() or not cv2.isContourConvex(c) or abs(cv2.contourArea(c)) < 500:
-            return 0.
+            return np.zeros(8, dtype=float)
         matrix = cv2.getPerspectiveTransform(_WORLD, c)
         points = cv2.perspectiveTransform(_POINTS, matrix).reshape(8, 64, 2)
         distance = cv2.remap(self.distance, points[:, :, 0], points[:, :, 1],
                              cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=30)
-        support = np.exp(-.5 * (np.minimum(distance,30.) / 1.6)**2).mean(axis=1)
+        return np.exp(-.5 * (np.minimum(distance,30.) / 1.6)**2).mean(axis=1)
+
+    def score(self, corners):
+        support = self.line_support(corners)
         # A single neighboring sideline or logo cannot dominate a full court.
         return float(.7 * support.mean() + .3 * np.mean(np.sort(support[:4])[:2]))
 
@@ -46,3 +49,13 @@ class CourtPaintScore:
         proposed = result.x.reshape(4, 2).astype(np.float32)
         after = self.score(proposed)
         return (proposed, after) if after >= before + .008 else (original.copy(), before)
+
+def verify_locked_court(frame, corners):
+    """Fresh local paint evidence at the existing geometry, not a blind hold.
+
+    Sample all eight lines. All outer edges and both kitchen lines must have
+    support; reject a displaced or zoomed court and let the full detector run.
+    """
+    support = CourtPaintScore(frame).line_support(corners)
+    return bool(np.min(support[:4]) >= .42 and np.min(support[4:6]) >= .38
+                and np.mean(support) >= .57)

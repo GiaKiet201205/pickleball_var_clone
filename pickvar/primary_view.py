@@ -20,7 +20,7 @@ class PrimaryViewGate:
         self.scene_id=0;self.changed=False
         self.background=BackgroundAnchor() if background_hold and view=='side' else None
 
-    def update(self,f,frame,detected=_UNSET):
+    def update(self,f,frame,detected=_UNSET,local_verified=False):
         if self.view in ('top','topdown'):
             self.changed=False;return True
         small=cv2.cvtColor(cv2.resize(frame,(64,36)),cv2.COLOR_BGR2GRAY).astype(float)
@@ -42,7 +42,7 @@ class PrimaryViewGate:
                 if valid:
                     if self.reference is None:self.reference=corners.copy()
                     self.last_good=f;self.accepted=True;self.reason='main_baseline_view'
-                    if self.background is not None:self.background.set_reference(frame,detected.corners)
+                    if self.background is not None and not local_verified:self.background.set_reference(frame,detected.corners)
             if not valid:
                 # Never carry acceptance through a cut or a positive lateral
                 # camera detection. Short paint occlusions can keep continuity.

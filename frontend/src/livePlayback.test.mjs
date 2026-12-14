@@ -122,3 +122,15 @@ test('fast and short sources become ready without automatic play',()=>{
  const v=new Video();v.duration=180;const c=new PreparedPlayback(v);
  c.update(10,1.2);assert.equal(c.state().canStart,true);assert.equal(v.paused,true);c.destroy();
 });
+
+test('slow preparation offers a sustainable explicitly chosen speed without raw playback',()=>{
+ const v=new Video();v.duration=180;v.playbackRate=1;
+ const c=new PreparedPlayback(v);
+ c.update(58.8,7.1/29.6);
+ assert.equal(c.state().canStart,false);
+ assert.ok(c.state().slowerRate>0 && c.state().slowerRate<1);
+ assert.equal(c.start(1),false);
+ assert.equal(c.start(c.state().slowerRate),true);
+ assert.equal(v.paused,false);assert.ok(v.playbackRate<1);
+ c.destroy();
+});

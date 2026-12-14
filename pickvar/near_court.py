@@ -159,7 +159,7 @@ class NearCourtTracker:
         return DetectedCourt(self._stable_corners.copy(),detected.quality,dict(detected.supports),
                              max(float(detected.pixel_uncertainty),spread,residual))
 
-    def update(self,f,frame,detected=_UNSET):
+    def update(self,f,frame,detected=_UNSET,local_verified=False):
         small=cv2.cvtColor(cv2.resize(frame,(64,36)),cv2.COLOR_BGR2GRAY)
         cut=self.previous is not None and np.abs(small.astype(float)-self.previous).mean()>25
         self.previous=small.astype(float)
@@ -174,7 +174,7 @@ class NearCourtTracker:
             lateral=detected is not None and detected.supports.get('side_on')
             if lateral and self.background is not None:
                 self.reset_geometry();previous=None
-            if self.background is not None and not cut and not lateral and self._stable_corners is not None:
+            if self.background is not None and not local_verified and not cut and not lateral and self._stable_corners is not None:
                 background=self.background.verify(frame)
                 if background.get('verified') and background.get('moved'):
                     # Transform relative to the fixed reference, never integrate
@@ -235,7 +235,7 @@ class NearCourtTracker:
                               'fit_rms_cm':projection.meta.get('rms_cm')}
                 if self.stabilize:
                     self.current.update(geometry_stabilized=True,geometry_epoch=self._geometry_epoch)
-                if self.background is not None:
+                if self.background is not None and not local_verified:
                     self.background.set_reference(frame,detected.corners)
             if cut:
                 self.manual=None

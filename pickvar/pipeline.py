@@ -226,6 +226,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     near = NearCourtTracker(fps,H,view,full_court=(view!='side' or acfg.get('side_court_scope','near')=='full'),stabilize=acfg.get('side_court_stabilize',False),background_hold=acfg.get('court_background_hold',False),paint_refine=acfg.get('buffered_court_refine',False)) if acfg.get('automatic_near_court',True) else None
     if near is not None and near.stabilize and primary is not None:
         near.interval=primary.interval
+    last_full_court=-10**9
     try:
         while f < n:
             check()
@@ -238,7 +239,33 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
             info['frame_time'] = source_time if source_time > previous_time else max(f/fps, previous_time + 1/fps)
             previous_time = info['frame_time']
             court_tick=time.perf_counter()
-            accepted=primary.update(f,frame) if primary is not None else True
+            local_court=False
+            if fast_buffer and primary is not None and near is not None and near.stabilize:
+                # Acquire at 4 Hz; after lock, verify the existing paint at
+                # 4 Hz and run global detection at least every 3 source seconds.
+                # A camera cut is still checked on EVERY decoded frame.
+                due=f-primary.last_check>=primary.interval
+                small=cv2.cvtColor(cv2.resize(frame,(64,36)),cv2.COLOR_BGR2GRAY).astype(float)
+                delta=np.abs(small-primary.previous) if primary.previous is not None else None
+                cut=delta is not None and (delta.mean()>12 and np.percentile(delta,90)>40)
+                if due and not cut and primary.accepted and near.current and not near.current.get('geometry_held') and near._stable_corners is not None and f-last_full_court<max(1,round(fps*3)):
+                    from .court_alignment import verify_locked_court
+                    from .court_detection import DetectedCourt
+                    corners=near._stable_corners.copy()
+                    if verify_locked_court(frame,corners):
+                        previous=primary.detected
+                        quality=float(near.current.get('quality',.65))
+                        uncertainty=max(4.,float(previous.pixel_uncertainty)) if previous is not None else 8.
+                        accepted=primary.update(f,frame,detected=DetectedCourt(corners,quality,{},uncertainty),local_verified=True)
+                        local_court=bool(accepted and primary.last_check==f)
+                        observations['court_local_checks']+=int(local_court)
+                if not local_court:
+                    accepted=primary.update(f,frame)
+                    if primary.last_check==f:
+                        last_full_court=f
+                        observations['court_full_checks']+=1
+            else:
+                accepted=primary.update(f,frame) if primary is not None else True
             info['primary_view']=primary.status() if primary is not None else None
             if primary is not None and primary.changed:
                 tracker.kf=None;tracker.last_measurement=None;tracker.missed=0;tracker._static.clear();tracker._pending=[];tracker._pending_frame=None
@@ -264,7 +291,9 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 if near is not None:
                     near.current=None;near.history[f]=None
                     info.update(near_court=None,near_court_changed=True,near_court_status=near.status())
-                if fast_buffer:info['sequential_timing']=dict(timing,paint=timing.get('near_paint',0.))
+                if fast_buffer:
+                    info['sequential_timing']=dict(timing,paint=timing.get('near_paint',0.))
+                    info['sequential_court_checks']={k:observations[k] for k in ('court_local_checks','court_full_checks')}
                 if on_frame:on_frame(f,None,[],fps,info,H,frame)
                 if progress and f%10==0:progress(f-start_frame,n-start_frame)
                 f+=1;continue
@@ -293,7 +322,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
             paint_before=timing.get('near_paint',0.)
             if near is not None:
                 if primary is not None and primary.last_check==f:
-                    projection,changed=near.update(f,frame,detected=primary.detected)
+                    projection,changed=near.update(f,frame,detected=primary.detected,local_verified=local_court)
                 else:projection,changed=near.update(f,frame)
                 info['near_court']=projection
                 info['near_court_changed']=changed
@@ -303,7 +332,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                     if paint_scene!=scene_id or projection is None:
                         paint_current,paint_refresh_frame=None,None
                     paint_scene=scene_id
-                    if projection is not None and changed:
+                    if projection is not None and changed and (not fast_buffer or not local_court or paint_refresh_frame is None or f-paint_refresh_frame>=max(1,round(fps))):
                         paint_current,detail=experimental_snapshot(frame,projection)
                         paint_refresh_frame=f
                         observations["near_paint_attempts"]+=1
@@ -344,7 +373,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 dets=list(cached_dets);observations['identical_frames_reused']+=1
             else:
                 if fast_buffer:
-                    dets=detector.buffered_frame(frame,tracker,force_full=(f%max(1,round(fps*.25))==0 or bool(primary and primary.changed)),
+                    dets=detector.buffered_frame(frame,tracker,force_full=(f%max(1,round(fps*.5))==0 or bool(primary and primary.changed)),
                         corners=near.current.get('corners') if near is not None and near.current else None)
                 else:dets = detector(frame)
                 stats=getattr(detector,"last_detection_stats",{})
@@ -414,7 +443,9 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 _write_live_preview(frame, o, last_persons, f, n, preview_path,raw[-max(3,round(fps*.28)):])
             if on_frame:
                 tick = time.perf_counter()
-                if fast_buffer:info['sequential_timing']=dict(timing,paint=timing.get('near_paint',0.))
+                if fast_buffer:
+                    info['sequential_timing']=dict(timing,paint=timing.get('near_paint',0.))
+                    info['sequential_court_checks']={k:observations[k] for k in ('court_local_checks','court_full_checks')}
                 on_frame(f, o, persons, fps, info, H, frame)
                 timing['live_updates'] += time.perf_counter()-tick
             if progress and f % 10 == 0:

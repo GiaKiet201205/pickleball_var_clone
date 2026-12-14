@@ -4,7 +4,14 @@ export function preparedPlaybackState({duration,ready,position=0,rate,completed=
   const speed=Number.isFinite(rate)&&rate>0?Math.min(1,rate*.90):0;
   const required=Number.isFinite(remaining)?Math.min(remaining,Math.max(minimum,remaining*(1-speed)+minimum)):Infinity;
   const canStart=completed || Number.isFinite(required)&&speed>0&&ahead+.005>=required;
-  return {ahead,required,canStart};
+  // Lower-speed alternative is explicit; preserve the settled watermark.
+  // The same conservative deficit calculation applies at every speed.
+  const slowerRate=canStart ? 1 : [0.75,0.5,0.25].find(p=>{
+    if(!Number.isFinite(remaining)||speed<=0)return false;
+    const needed=Math.min(remaining,Math.max(minimum,remaining*(1-Math.min(1,speed/p))+minimum));
+    return ahead+.005>=needed;
+  }) || 0;
+  return {ahead,required,canStart,slowerRate};
 }
 
 // Explicit prepared-playback state: one deliberate start, no automatic
@@ -14,7 +21,9 @@ export class PreparedPlayback {
     this.video=video;this.onState=onState;this.ready=0;this.rate=0;this.completed=false;
     this.started=false;this.interrupted=false;this.failed=false;this.active=true;
     this.play=()=>{
-      if(!this.state().canStart && !this.started){
+      const s=this.state();
+      const allowed=s.canStart || (s.slowerRate>0 && this.video.playbackRate<=s.slowerRate);
+      if((this.failed || !allowed) && !this.started){
         this.video.pause();this.publish();
       } else {this.started=true;this.interrupted=false;this.publish();}
     };
@@ -34,11 +43,16 @@ export class PreparedPlayback {
   }
   state(){
     const s=preparedPlaybackState({duration:this.video.duration,ready:this.ready,position:this.video.currentTime,rate:this.rate,completed:this.completed});
-    return {...s,canStart:!this.failed&&s.canStart,started:this.started,interrupted:this.interrupted};
+    return {...s,canStart:!this.failed&&s.canStart,slowerRate:this.failed?0:s.slowerRate,started:this.started,interrupted:this.interrupted};
   }
   publish(){if(this.active)this.onState(this.state());}
   update(ready,rate,completed=false){this.ready=Math.max(0,Number.isFinite(ready)?ready:0);this.rate=rate;this.completed=completed;this.tick();}
-  start(){if(this.started||!this.state().canStart)return false;this.video.play()?.catch(()=>{this.started=false;this.publish();});return true;}
+  start(rate=1){
+    const s=this.state();
+    if(this.started || this.failed || !(rate===1?s.canStart:s.slowerRate>=rate&&[.25,.5,.75].includes(rate)))return false;
+    this.video.playbackRate=rate;
+    this.video.play()?.catch(()=>{this.started=false;this.publish();});return true;
+  }
   fail(){this.failed=true;this.started=false;this.video.pause();this.publish();}
   destroy(){this.active=false;for(const [name,fn] of [['play',this.play],['timeupdate',this.tick],['seeking',this.seek],['loadedmetadata',this.tick]])this.video.removeEventListener(name,fn);}
 }
