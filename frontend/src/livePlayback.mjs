@@ -1,8 +1,6 @@
+// Bound startup latency; throughput is diagnostic, never a playback gate.
 export function continuousStartLead(duration,rate,minimum=10){
-  if(!Number.isFinite(duration) || duration<=0)return minimum;
-  if(!Number.isFinite(rate) || rate<=0)return duration;
-  const conservative=Math.max(0,Math.min(1,rate*.90));
-  return Math.min(duration,Math.max(minimum,duration*(1-conservative)+minimum));
+  return Number.isFinite(duration) && duration>0 ? Math.min(duration,minimum) : minimum;
 }
 
 // Follow the event watermark, never render a future ball or run ahead of AI.
@@ -12,13 +10,25 @@ export class LivePlayback {
     this.wantsPlay=!video.paused;this.buffering=false;this.internalPause=false;
     this.initialBuffer=initialBuffer;this.resumeBuffer=resumeBuffer;this.started=false;
     this.continuous=continuous;this.underflow=false;
-    this.play=()=>{this.wantsPlay=true;this.tick();};
+    this.play=()=>{
+      this.wantsPlay=true;
+      // Native Play is an explicit override of the startup buffer. Programmatic
+      // Play is issued only after the threshold and also enters this state.
+      if(this.continuous){this.started=true;this.setBuffer(false);}
+      this.tick();
+    };
     this.pause=()=>{if(!this.internalPause){this.wantsPlay=false;this.setBuffer(false);}this.internalPause=false;};
     this.seek=()=>this.tick();
     video.addEventListener('play',this.play);video.addEventListener('pause',this.pause);
     video.addEventListener('timeupdate',this.seek);video.addEventListener('seeking',this.seek);
   }
   requestPlay(){this.wantsPlay=true;this.tick();}
+  playNow(){
+    if(!this.continuous){this.requestPlay();return;}
+    this.wantsPlay=true;
+    if(this.video.paused)this.video.play()?.catch(()=>{this.wantsPlay=false;});
+    else this.play();
+  }
   setBuffer(value) {if(this.buffering!==value){this.buffering=value;this.onBuffer(value);}}
   update(ready,processing) {this.ready=Math.max(0,Number.isFinite(ready)?ready:0);this.processing=processing;this.tick();}
   tick() {
@@ -36,7 +46,7 @@ export class LivePlayback {
       this.setBuffer(false);
       return;
     }
-    if(v.currentTime>this.ready+.025) {
+    if(!this.continuous && v.currentTime>this.ready+.025) {
       // Clamp only while AI is running. VAR and finished-video seeking remain free.
       v.currentTime=Math.max(0,this.ready-.04);
     }

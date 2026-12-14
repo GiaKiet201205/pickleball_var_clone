@@ -73,11 +73,13 @@ test('sequential files use a short ready buffer and never play before it',()=>{
  c.destroy();
 });
 
-test('continuous upload estimates lead for finite video, with ten seconds minimum',()=>{
+test('continuous upload caps startup at ten seconds regardless of throughput',()=>{
  assert.equal(continuousStartLead(180,1.2),10);
- assert.ok(continuousStartLead(180,.16)>160);
+ assert.equal(continuousStartLead(180,.16),10);
+ assert.equal(continuousStartLead(180,7.7/29.5),10);
  assert.equal(continuousStartLead(4,1),4);
- assert.equal(continuousStartLead(180,0),180);
+ assert.equal(continuousStartLead(180,0),10);
+ assert.equal(continuousStartLead(NaN,0),10);
 });
 test('continuous mode does not pause or seek after initial buffering',()=>{
  const v=new Video(),c=new LivePlayback(v,()=>{},{initialBuffer:10,continuous:true});
@@ -86,4 +88,19 @@ test('continuous mode does not pause or seek after initial buffering',()=>{
  v.currentTime=10.5;c.tick();assert.equal(v.paused,false);assert.equal(v.currentTime,10.5);
  assert.equal(c.underflow,true);c.update(12,true);assert.equal(c.underflow,false);
  v.pause();c.update(20,true);assert.equal(v.paused,true);c.destroy();
+});
+
+test('manual native play and explicit play-now bypass the initial buffer',()=>{
+ const v=new Video(),c=new LivePlayback(v,()=>{},{initialBuffer:10,continuous:true});
+ c.requestPlay();c.update(2,true);assert.equal(v.paused,true);
+ v.play();assert.equal(v.paused,false);assert.equal(c.started,true);
+ v.currentTime=3;c.tick();assert.equal(v.currentTime,3);assert.equal(v.paused,false);
+ c.destroy();
+ const w=new Video(),d=new LivePlayback(w,()=>{},{initialBuffer:10,continuous:true});
+ d.requestPlay();d.playNow();assert.equal(w.paused,false);assert.equal(d.started,true);d.destroy();
+});
+test('seeking during a continuous startup buffer never rewinds the video',()=>{
+ const v=new Video(),c=new LivePlayback(v,()=>{},{initialBuffer:10,continuous:true});
+ c.requestPlay();c.update(2,true);v.currentTime=25;c.tick();assert.equal(v.currentTime,25);
+ c.playNow();assert.equal(v.paused,false);assert.equal(v.currentTime,25);c.destroy();
 });
