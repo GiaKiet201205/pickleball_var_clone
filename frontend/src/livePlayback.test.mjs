@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {LivePlayback,visibleEvent,continuousStartLead} from './livePlayback.mjs';
+import {LivePlayback,visibleEvent,continuousStartLead,PreparedPlayback,preparedPlaybackState} from './livePlayback.mjs';
 class Video {
  constructor(){this.paused=true;this.currentTime=0;this.listeners=new Map();}
  addEventListener(n,f){this.listeners.set(n,f);} removeEventListener(n){this.listeners.delete(n);}
@@ -103,4 +103,22 @@ test('seeking during a continuous startup buffer never rewinds the video',()=>{
  const v=new Video(),c=new LivePlayback(v,()=>{},{initialBuffer:10,continuous:true});
  c.requestPlay();c.update(2,true);v.currentTime=25;c.tick();assert.equal(v.currentTime,25);
  c.playNow();assert.equal(v.paused,false);assert.equal(v.currentTime,25);c.destroy();
+});
+
+test('prepared playback is user controlled, gated by measured throughput, and never plays raw video',()=>{
+ const v=new Video();v.duration=180;
+ const c=new PreparedPlayback(v);
+ c.update(10,5/29.6);
+ assert.equal(c.state().canStart,false);assert.equal(c.start(),false);assert.equal(v.paused,true);
+ v.play();assert.equal(v.paused,true);
+ c.update(170,5/29.6);assert.equal(c.state().canStart,true);assert.equal(v.paused,true);
+ c.start();assert.equal(v.paused,false);
+ v.currentTime=170;c.tick();assert.equal(v.paused,true);assert.equal(c.state().interrupted,true);
+ c.update(180,5/29.6,true);assert.equal(v.paused,true);c.start();assert.equal(v.paused,false);c.destroy();
+});
+test('fast and short sources become ready without automatic play',()=>{
+ assert.equal(preparedPlaybackState({duration:180,ready:10,rate:1.2}).canStart,true);
+ assert.equal(preparedPlaybackState({duration:4,ready:4,rate:.2,completed:true}).canStart,true);
+ const v=new Video();v.duration=180;const c=new PreparedPlayback(v);
+ c.update(10,1.2);assert.equal(c.state().canStart,true);assert.equal(v.paused,true);c.destroy();
 });

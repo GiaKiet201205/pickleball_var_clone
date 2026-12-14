@@ -1,3 +1,48 @@
+export function preparedPlaybackState({duration,ready,position=0,rate,completed=false,minimum=10}){
+  const remaining=Number.isFinite(duration)&&duration>0?Math.max(0,duration-position):Infinity;
+  const ahead=Math.max(0,ready-position);
+  const speed=Number.isFinite(rate)&&rate>0?Math.min(1,rate*.90):0;
+  const required=Number.isFinite(remaining)?Math.min(remaining,Math.max(minimum,remaining*(1-speed)+minimum)):Infinity;
+  const canStart=completed || Number.isFinite(required)&&speed>0&&ahead+.005>=required;
+  return {ahead,required,canStart};
+}
+
+// Explicit prepared-playback state: one deliberate start, no automatic
+// replay or permission to run past the settled annotation watermark.
+export class PreparedPlayback {
+  constructor(video,onState=()=>{}){
+    this.video=video;this.onState=onState;this.ready=0;this.rate=0;this.completed=false;
+    this.started=false;this.interrupted=false;this.failed=false;this.active=true;
+    this.play=()=>{
+      if(!this.state().canStart && !this.started){
+        this.video.pause();this.publish();
+      } else {this.started=true;this.interrupted=false;this.publish();}
+    };
+    this.tick=()=>{
+      if(this.started&&!this.completed&&!this.video.paused&&this.video.currentTime+0.06>=this.ready){
+        this.started=false;this.interrupted=true;this.video.pause();
+      }
+      this.publish();
+    };
+    this.seek=()=>{
+      if(!this.completed){this.started=false;this.video.pause();
+        if(this.video.currentTime>this.ready)this.video.currentTime=Math.max(0,this.ready-.06);}
+      this.publish();
+    };
+    video.addEventListener('play',this.play);video.addEventListener('timeupdate',this.tick);
+    video.addEventListener('seeking',this.seek);video.addEventListener('loadedmetadata',this.tick);
+  }
+  state(){
+    const s=preparedPlaybackState({duration:this.video.duration,ready:this.ready,position:this.video.currentTime,rate:this.rate,completed:this.completed});
+    return {...s,canStart:!this.failed&&s.canStart,started:this.started,interrupted:this.interrupted};
+  }
+  publish(){if(this.active)this.onState(this.state());}
+  update(ready,rate,completed=false){this.ready=Math.max(0,Number.isFinite(ready)?ready:0);this.rate=rate;this.completed=completed;this.tick();}
+  start(){if(this.started||!this.state().canStart)return false;this.video.play()?.catch(()=>{this.started=false;this.publish();});return true;}
+  fail(){this.failed=true;this.started=false;this.video.pause();this.publish();}
+  destroy(){this.active=false;for(const [name,fn] of [['play',this.play],['timeupdate',this.tick],['seeking',this.seek],['loadedmetadata',this.tick]])this.video.removeEventListener(name,fn);}
+}
+
 // Bound startup latency; throughput is diagnostic, never a playback gate.
 export function continuousStartLead(duration,rate,minimum=10){
   return Number.isFinite(duration) && duration>0 ? Math.min(duration,minimum) : minimum;

@@ -229,12 +229,15 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     try:
         while f < n:
             check()
+            decode_tick=time.perf_counter()
             ok, frame = cap.read()
+            timing['decode']+=time.perf_counter()-decode_tick
             if not ok:
                 break
             source_time = float(cap.get(cv2.CAP_PROP_POS_MSEC)) / 1000.
             info['frame_time'] = source_time if source_time > previous_time else max(f/fps, previous_time + 1/fps)
             previous_time = info['frame_time']
+            court_tick=time.perf_counter()
             accepted=primary.update(f,frame) if primary is not None else True
             info['primary_view']=primary.status() if primary is not None else None
             if primary is not None and primary.changed:
@@ -251,6 +254,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 if near is not None:
                     near.reset_geometry()
             if not accepted:
+                timing['court']+=time.perf_counter()-court_tick
                 if paint_enabled:
                     paint_current,paint_refresh_frame,paint_scene=None,None,None
                     paint_history[f]=dict(state="UNAVAILABLE",scene_id=primary.scene_id if primary is not None else local_scene)
@@ -260,6 +264,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 if near is not None:
                     near.current=None;near.history[f]=None
                     info.update(near_court=None,near_court_changed=True,near_court_status=near.status())
+                if fast_buffer:info['sequential_timing']=dict(timing,paint=timing.get('near_paint',0.))
                 if on_frame:on_frame(f,None,[],fps,info,H,frame)
                 if progress and f%10==0:progress(f-start_frame,n-start_frame)
                 f+=1;continue
@@ -285,6 +290,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
             if analysis_spans and analysis_spans[-1]['scene_id']==scene_id and analysis_spans[-1]['end']==f-1:
                 analysis_spans[-1]['end']=f
             else:analysis_spans.append(dict(start=f,end=f,scene_id=scene_id))
+            paint_before=timing.get('near_paint',0.)
             if near is not None:
                 if primary is not None and primary.last_check==f:
                     projection,changed=near.update(f,frame,detected=primary.detected)
@@ -314,6 +320,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                                  "near_paint_fallback_frames" if projection is not None else
                                  "near_paint_unavailable_frames"]+=1
                     timing["near_paint"]+=time.perf_counter()-tick
+            timing['court']+=max(0.,time.perf_counter()-court_tick-(timing.get('near_paint',0.)-paint_before))
             if pose:
                 from .player_scene import PlayerScene,SidePlayerScene
                 # Person filtering and line calls must share the current
@@ -407,6 +414,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 _write_live_preview(frame, o, last_persons, f, n, preview_path,raw[-max(3,round(fps*.28)):])
             if on_frame:
                 tick = time.perf_counter()
+                if fast_buffer:info['sequential_timing']=dict(timing,paint=timing.get('near_paint',0.))
                 on_frame(f, o, persons, fps, info, H, frame)
                 timing['live_updates'] += time.perf_counter()-tick
             if progress and f % 10 == 0:

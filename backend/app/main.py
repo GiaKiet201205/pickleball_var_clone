@@ -465,6 +465,7 @@ def _run_analysis(
         annotations: list[dict] = []
         ready_count=0
         buffered_measured=0
+        event_work_s=0.
         label_history: dict[int, str] = {}
         meta: dict = {}
         labels: dict = {}
@@ -489,7 +490,7 @@ def _run_analysis(
             court: CourtHomography | None,
             image,
         ) -> None:
-            nonlocal labels,ready_count,buffered_measured
+            nonlocal labels,ready_count,buffered_measured,event_work_s
             check_cancelled()
             primary=video_meta.get('primary_view')
             if primary is None or primary['accepted']:
@@ -527,7 +528,7 @@ def _run_analysis(
                 height=video_meta["height"],
                 width=video_meta["width"],
             )
-            frame_interval = max(1, round(fps / (5 if buffered else 10)))
+            frame_interval = max(1, round(fps / (2 if buffered else 10)))
             active_ids = {person['id'] for person in persons}
             # A detector can acquire/replace IDs between the 10 Hz UI ticks.
             # Public-name throttling must never hide those measured people.
@@ -593,6 +594,7 @@ def _run_analysis(
                 changes['analysis_fps']=round((frame+1)/max(.001,time.perf_counter()-live_started),2)
                 changes['source_fps']=fps
             elif buffered or frame % max(1, round(fps * .5)) < frame_interval:
+                event_started=time.perf_counter()
                 summary_players, bounces, hit_events = live_counts.update(
                     raw, observed_players, frame, fps, court, cfg['cameras'][video_meta.get('effective_camera',camera)]['view'],
                     cfg, label_history, tracked_frames, near_projections,analysis_spans,mode=mode,
@@ -634,6 +636,14 @@ def _run_analysis(
                     changes['ready_through']=ready_annotation['time'] if frame>=guard else 0.
                 changes['analysis_fps']=round((frame+1)/max(.001,time.perf_counter()-live_started),2)
                 changes['source_fps']=fps
+                event_work_s+=time.perf_counter()-event_started
+                if buffered:
+                    stage=video_meta.get('sequential_timing',{})
+                    ms=lambda value:round(1000*value/max(1,frame+1),2)
+                    stages={key:ms(stage.get(key,0.)) for key in ('decode','court','ball','players','paint')}
+                    stages['events']=ms(event_work_s)
+                    stages['other']=max(0.,round(ms(time.perf_counter()-live_started)-sum(stages.values()),2))
+                    changes['stage_ms']=stages
             _update_job(job_id, **changes)
 
         result = analyze_camera(
