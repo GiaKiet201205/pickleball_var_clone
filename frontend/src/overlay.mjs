@@ -102,10 +102,10 @@ export function ballTrail(annotations, time, duration = .28) {
     duration=Math.max(duration,.35);
     // Keep measured history visible while the next inference arrives. It is
     // a fading past trail, never a prediction of the current ball position.
-    while(index>=0 && !annotations[index].ball && time-annotations[index].time<.2)index--;
+    while(index>=0 && (!annotations[index].ball || !isTrailPoint(annotations[index])) && time-annotations[index].time<.45)index--;
   }
   const current=streaming ? annotations[index] : annotationAt(annotations,time);
-  if(!current?.ball || current.ball_state && !isTrailPoint(current) || streaming && time-current.time>.2)return [];
+  if(!current?.ball || current.ball_state && !isTrailPoint(current) || streaming && time-current.time>.45)return [];
   low=index+1;
   const points=[];
   let previous=current;
