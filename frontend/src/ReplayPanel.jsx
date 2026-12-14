@@ -12,7 +12,7 @@ function time(seconds) {
   return `${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`;
 }
 
-export default function ReplayPanel({ source, mainVideoRef, annotations, Player, lineCalls=null, reviewRequest=null }) {
+export default function ReplayPanel({ source, mainVideoRef, annotations, Player, lineCalls=null, touchEvents=[], reviewRequest=null }) {
   const [clips, setClips] = useState([]);
   const [selected, setSelected] = useState(null);
   const [speed, setSpeed] = useState(0.5);
@@ -168,7 +168,7 @@ export default function ReplayPanel({ source, mainVideoRef, annotations, Player,
 
   function markCurrent(video) {
     if (!video || !Number.isFinite(video.duration)) return;
-    const item = { id: ++markerId.current, time: video.currentTime, label: "Cần xem lại", decision: "Chưa xem", note: "" };
+    const item = { id: ++markerId.current, time: video.currentTime, label: "Pha bóng", decision: "Chưa xem", note: "" };
     setMarkers((items) => [...items, item].slice(-MAX_MARKERS));
     openMarker(item);
   }
@@ -238,7 +238,7 @@ export default function ReplayPanel({ source, mainVideoRef, annotations, Player,
       </div> : <div className="replay-empty" role="status">Chưa có đoạn xem lại. Phát đến phút 05:00 để lưu đoạn đầu tiên, hoặc bấm lưu thủ công (chưa đủ 5 phút sẽ lưu từ đầu video).</div>}
       {clip && <>
         <div className="replay-heading"><strong>{time(clip.start)}–{time(clip.end)}</strong><button type="button" onClick={() => setSelected(null)}>Đóng xem lại</button></div>
-        <ReviewViewer key={clip.id} Player={Player} source={source} annotations={annotations} lineCalls={lineCalls} mediaRef={replayRef} position={position} fps={fps} drawings={clip.drawings || EMPTY_DRAWINGS}
+        <ReviewViewer key={clip.id} Player={Player} source={source} annotations={annotations} lineCalls={lineCalls} touchEvents={touchEvents} mediaRef={replayRef} position={position} fps={fps} drawings={clip.drawings || EMPTY_DRAWINGS}
           onDrawingsChange={(drawings) => setClips((items) => items.map((item) => item.id === clip.id ? { ...item, drawings } : item))} />
         <div className="replay-tools">
           <button type="button" onClick={() => step(-1)} aria-label="Lùi một khung hình">−1 khung</button>
@@ -263,7 +263,7 @@ export default function ReplayPanel({ source, mainVideoRef, annotations, Player,
         <p>Bấm vào khung xem lại rồi dùng Space: phát/dừng · ←/→: từng khung · M: đánh dấu.</p>
       </>}
       {markers.length > 0 && <div className="review-bookmarks">
-        <div className="replay-heading"><strong>Tình huống cần xem lại ({markers.length}/{MAX_MARKERS})</strong></div>
+        <div className="replay-heading"><strong>Tình huống đã đánh dấu ({markers.length}/{MAX_MARKERS})</strong></div>
         <div className="review-marker-list">
           {markers.map((item) => <div className="review-marker-row" key={item.id}>
             <button type="button" aria-pressed={item.id === activeMarker} onClick={() => openMarker(item)}>

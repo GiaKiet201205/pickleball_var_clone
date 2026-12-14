@@ -212,14 +212,14 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
             from .near_paint import experimental_snapshot
     ground_observations={}
     motion_observations={}
-    primary=PrimaryViewGate(fps,view) if view=='side' and acfg.get('side_primary_view_only',True) else None
+    primary=PrimaryViewGate(fps,view,background_hold=acfg.get('court_background_hold',False)) if view=='side' and acfg.get('side_primary_view_only',True) else None
     analysis_spans=[];skipped_frames=0
     previous_time = -1.
     previous_small = None
     local_scene = 0
     frame_cache=ExactFrameCache() if acfg.get("reuse_identical_frames",True) else None
     cached_dets=[];pose_unique=None
-    near = NearCourtTracker(fps,H,view,full_court=(view!='side' or acfg.get('side_court_scope','near')=='full'),stabilize=acfg.get('side_court_stabilize',False)) if acfg.get('automatic_near_court',True) else None
+    near = NearCourtTracker(fps,H,view,full_court=(view!='side' or acfg.get('side_court_scope','near')=='full'),stabilize=acfg.get('side_court_stabilize',False),background_hold=acfg.get('court_background_hold',False)) if acfg.get('automatic_near_court',True) else None
     if near is not None and near.stabilize and primary is not None:
         near.interval=primary.interval
     try:
@@ -352,7 +352,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 # A near-half polygon would incorrectly suppress far-side play.
                 if H is not None:
                     v2_courts[f] = H.court_to_image([[0, 0], [COURT_W, 0], [COURT_W, COURT_L], [0, COURT_L]])
-                elif near is not None and near.current and near.current.get('coverage') == 'full':
+                elif near is not None and near.current and near.current.get('corner_scope') == 'full':
                     v2_courts[f] = near.current['corners']
             if v81_enabled:
                 v81_raw[f] = [tuple(map(float,d)) for d in dets]

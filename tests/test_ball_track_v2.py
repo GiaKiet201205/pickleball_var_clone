@@ -30,6 +30,13 @@ class BallTrackV2(unittest.TestCase):
         self.assertEqual(v2.run_all({}, v2.Config()), ([], [], []))
         self.assertEqual(v2.run_all({0: [], 1: []}, v2.Config()), ([], [], []))
 
+    def test_full_court_polygon_prefers_main_ball_over_confident_neighbor(self):
+        dets = {f: [(100. + f * 4, 200., .5), (900. + f * 4, 300., .9)] for f in range(20)}
+        polygon = [[0, 0], [500, 0], [500, 600], [0, 600]]
+        path, _, _ = v2.run_all(dets, v2.Config(), polygon)
+        self.assertTrue(path)
+        self.assertTrue(all(p['x'] < 500 for p in path))
+
     def test_invalid_configuration(self):
         for kwargs in ({"fps": 0}, {"sg_window": 6}, {"min_piece": 2},
                        {"max_piece": 3}, {"link_gap": -1}, {"rel_jump": float("nan")}):

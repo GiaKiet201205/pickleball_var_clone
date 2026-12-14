@@ -2,7 +2,7 @@
 import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-import argparse, json, random, shutil
+import argparse, json, random, shutil, fnmatch
 from collections import defaultdict
 from pickvar.config import load_config,path_of,cams_of
 from pickvar.video_io import parse_frame_name
@@ -34,11 +34,13 @@ def main():
     a=ap.parse_args()
     if Path(a.name).name!=a.name or a.name in (".","..",""):raise SystemExit("Tên dataset không hợp lệ")
     groups=defaultdict(list)
+    reserved=set(dc.get('exclude_from_training',[]))
     for cam in a.cams:
         for lab in sorted((path_of(cfg,"labels")/cam).glob("*.txt")):
             img=path_of(cfg,"frames")/cam/(lab.stem+".jpg")
             if img.is_file():
                 stem,_=parse_frame_name(img.stem)
+                if any(fnmatch.fnmatchcase(stem, pattern) for pattern in reserved):continue
                 groups[stem].append((cam,img,lab))
     try:parts=split_videos(groups,a.val_ratio,dc["seed"],a.val_video)
     except ValueError as exc:raise SystemExit(str(exc))

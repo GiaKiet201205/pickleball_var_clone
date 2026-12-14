@@ -6,13 +6,14 @@ from .court import CourtHomography,COURT_W,COURT_L,NET_Y,NVZ_Y0,line_call
 from .court_detection import DetectedCourt,detect_court_from_lines,detect_top_court
 from .rally_rules import landing_rule
 from .ground_contact import ball_hidden_by_person
+from .camera_background import BackgroundAnchor
 
 
 _UNSET=object()
 
 
 class NearCourtTracker:
-    def __init__(self,fps,manual=None,view='side',full_court=False,stabilize=False):
+    def __init__(self,fps,manual=None,view='side',full_court=False,stabilize=False,background_hold=False):
         self.interval=max(5,round(fps*.5))
         self.manual=manual
         self.history={}
@@ -31,6 +32,7 @@ class NearCourtTracker:
         self._geometry_epoch=0
         self.stability_state='acquiring' if self.stabilize else 'legacy'
         self.rejected_updates=0
+        self.background=BackgroundAnchor() if background_hold and self.stabilize else None
 
     def reset_geometry(self):
         """Clear the lock at a scene/seek boundary, but retain historical snapshots."""
@@ -44,6 +46,7 @@ class NearCourtTracker:
         self._stable_corners=None
         self._geometry_epoch+=1
         self.stability_state='acquiring' if self.stabilize else 'legacy'
+        if self.background is not None:self.background.reset()
 
     def _anchor_paint_support(self, frame):
         """Check the near painted lines locally, not an arbitrary new quadrilateral."""
@@ -135,12 +138,26 @@ class NearCourtTracker:
         if cut or f-self.last_refresh>=self.interval:
             if detected is _UNSET:detected=(detect_top_court(frame) if self.view in ('top','topdown') else detect_court_from_lines(frame))
             previous=self.current
+            background=None
+            lateral=detected is not None and detected.supports.get('side_on')
+            if lateral and self.background is not None:
+                self.reset_geometry();previous=None
+            if self.background is not None and not cut and not lateral and self._stable_corners is not None:
+                background=self.background.verify(frame)
+                if background.get('verified') and background.get('moved'):
+                    # Transform relative to the fixed reference, never integrate
+                    # successive translations and accumulate camera drift.
+                    corners=np.asarray(background['corners'],np.float32)
+                    self._anchor=corners.copy();self._stable_corners=corners.copy()
+                    self._samples=[corners.copy()]
+                elif background.get('reason')=='camera_moved_too_far':
+                    self.reset_geometry();previous=None
             if self.stabilize:
                 detected=self._stabilize_detection(detected,frame,f)
             self.current=None
-            if detected is None and not cut and previous is not None and self.last_good is not None and f-self.last_good<=self.interval*1.5:
+            if detected is None and not cut and not lateral and previous is not None and self.last_good is not None and f-self.last_good<=self.interval*1.5:
                 self.current=dict(previous,geometry_held=True)
-            if (detected is None and not cut and self.stabilize and self._stable_corners is not None
+            if (detected is None and not cut and not lateral and self.stabilize and self._stable_corners is not None
                     and self.last_good is not None and f-self.last_good<=6*self.interval
                     and self._anchor_paint_support(frame)):
                 # Locally supported reference can be displayed longer than a
@@ -148,6 +165,7 @@ class NearCourtTracker:
                 held=DetectedCourt(self._stable_corners.copy(),.65,{},8.)
                 H=held.projection()
                 self.current={'H':H.H.tolist(),'corners':held.corners.tolist(),
+                              'corner_scope':'full',
                               'quality':held.quality,'scope':self.scope,'view':self.view,
                               'orientation':'baseline','source':'automatic_white_lines',
                               'uncertainty_m':max(.10,H.meta['uncertainty_m']),
@@ -155,6 +173,20 @@ class NearCourtTracker:
                               'geometry_epoch':self._geometry_epoch,'geometry_held':True,
                               'paint_rechecked':True}
                 self.stability_state='paint_supported_hold'
+            if (detected is None and not cut and not lateral and self.background is not None
+                    and background is not None and background.get('verified')
+                    and self._stable_corners is not None):
+                held=DetectedCourt(np.asarray(background['corners'],np.float32),.65,{},
+                                   max(4.,background['residual_px']*3))
+                H=held.projection()
+                self.current=dict(H=H.H.tolist(),corners=held.corners.tolist(),quality=.65,
+                    corner_scope='full',
+                    scope=self.scope,view=self.view,orientation='baseline',source='background_verified_hold',
+                    uncertainty_m=max(.10,H.meta['uncertainty_m']),fit_rms_cm=None,
+                    geometry_stabilized=True,geometry_epoch=self._geometry_epoch,
+                    geometry_held=True,background_verified=True,background_motion=background,
+                    needs_review=True)
+                self.stability_state='background_motion_hold' if background['moved'] else 'background_static_hold'
             if detected is not None:
                 projection=detected.projection()
                 if self.manual is not None and not cut:
@@ -164,12 +196,15 @@ class NearCourtTracker:
                 self.last_good=f
                 automatic=projection is not self.manual
                 self.current={'H':projection.H.tolist(),'corners':detected.corners.tolist(),
+                              'corner_scope':'full',
                               'quality':detected.quality,'scope':self.scope,'view':self.view,'orientation':'side_on' if detected.supports.get('side_on') else 'baseline',
                               'source':'automatic_white_lines' if automatic else 'confirmed_calibration',
                               'uncertainty_m':max(projection.meta.get('uncertainty_m',.02),detected.projection().meta['uncertainty_m']),
                               'fit_rms_cm':projection.meta.get('rms_cm')}
                 if self.stabilize:
                     self.current.update(geometry_stabilized=True,geometry_epoch=self._geometry_epoch)
+                if self.background is not None:
+                    self.background.set_reference(frame,detected.corners)
             if cut:
                 self.manual=None
                 if self.current is None:self.last_good=None
@@ -183,7 +218,7 @@ class NearCourtTracker:
         return {'ready':self.current is not None and not (self.stabilize and self.current.get('geometry_held')),'scope':self.scope,
                 'stability':self.stability_state,'rejected_updates':self.rejected_updates,
                 'source':self.current['source'] if self.current else None,
-                'message':(f'Đang giữ hình học {name}; cần xem lại IN/OUT' if self.stabilize and self.current and self.current.get('geometry_held') else
+                'message':(f'Đang bám đường biên {name}' if self.stabilize and self.current and self.current.get('geometry_held') else
                            f'Đã đọc {name}; tự động phân tích điểm nảy và IN/OUT' if self.current else f'Chưa xác định rõ đường biên {name}')}
 
 

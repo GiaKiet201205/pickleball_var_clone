@@ -91,8 +91,8 @@ class FrameStreamAnalyzer:
             from .side_ball import SideBallRecovery
             self.models[0].side_recovery=SideBallRecovery()
         self.tracker=BallTracker(**acfg['tracker'])
-        self.primary=PrimaryViewGate(self.sample_fps,self.view) if camera=='side' and acfg.get('side_primary_view_only',True) else None
-        self.near=NearCourtTracker(self.sample_fps,view=self.view,full_court=camera=='top' or acfg.get('side_court_scope','near')=='full',stabilize=acfg.get('side_court_stabilize',False))
+        self.primary=PrimaryViewGate(self.sample_fps,self.view,background_hold=acfg.get('court_background_hold',False)) if camera=='side' and acfg.get('side_primary_view_only',True) else None
+        self.near=NearCourtTracker(self.sample_fps,view=self.view,full_court=camera=='top' or acfg.get('side_court_scope','near')=='full',stabilize=acfg.get('side_court_stabilize',False),background_hold=acfg.get('court_background_hold',False))
 
     def _reset_temporal(self):
         if self.identity:self.identity.reset_motion()
@@ -257,6 +257,8 @@ class FrameStreamAnalyzer:
                         transport='frames',frame_index_is_estimated=True,view=self.view if self.camera else None,players=public_people,
                         ball=[point['x'],point['y']] if point and point.get('state') in ('det','pred') else None,
                         court_corners=(self.projections.get(f) or {}).get('corners'),
+                        court_held=bool((self.projections.get(f) or {}).get('geometry_held')),
+                        court_background_verified=bool((self.projections.get(f) or {}).get('background_verified')),
                         ball_state=point.get('state') if point else None,ball_seg=point.get('seg') if point else None,
                         ball_radius_px=point.get('radius_px') if point else None,
                         primary_view=self.primary.status() if self.primary else None)

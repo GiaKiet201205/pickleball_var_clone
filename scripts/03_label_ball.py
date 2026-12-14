@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import argparse
+import json
 import cv2
 import numpy as np
 from pickvar.config import load_config, path_of, ensure_dirs
@@ -51,10 +52,16 @@ def main():
     ap.add_argument("--start", type=int, default=0)
     ap.add_argument("--max-w", type=int, default=1500)
     ap.add_argument("--max-h", type=int, default=850)
+    ap.add_argument("--queue", type=Path, help="Only review the images listed in a mining queue JSON")
     a = ap.parse_args()
 
     fdir, pdir, ldir = (path_of(cfg, k) / a.cam for k in ("frames", "prelabels", "labels"))
     imgs = sorted(fdir.glob("*.jpg"))
+    if a.queue:
+        queue=json.loads(a.queue.read_text())
+        imgs=[Path(row['image']) for row in queue['items']]
+        if any(not p.is_file() or p.parent.resolve()!=fdir.resolve() for p in imgs):
+            ap.error('Queue images must exist in the configured frame directory')
     if not imgs:
         print(f"Không có ảnh trong {fdir}. Chạy 01_extract_frames.py trước."); return
     size = [float(cfg["label"]["box_px"])]

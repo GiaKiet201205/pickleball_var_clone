@@ -10,5 +10,7 @@ outputs/
 data/videos/*/*
 data/frames/*/*
 data/prelabels/*/*
+# Reproducible crop dataset from scripts/72_finetune_indoor_ball.py
+data/dataset/ball_indoor_*/
 !**/.gitkeep
 *.pt

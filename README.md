@@ -20,7 +20,7 @@ cd frontend
 npm install
 npm run dev
 ```
-Chọn video, kiểm tra hình sân, quỹ đạo bóng và các điểm nảy. IN/OUT là đánh giá vị trí so với biên sân, không phải điểm trận. Các tình huống thiếu bằng chứng cần xem lại.
+Chọn video, kiểm tra hình sân, quỹ đạo bóng và các điểm nảy. IN/OUT là đánh giá vị trí so với biên sân, không phải điểm trận. Điểm chạm trong phạm vi polygon sân nhận diện hoặc chạm biên tính IN; ngoài sân tính OUT. Không hiển thị trạng thái “CẦN XEM LẠI”. Viền sân luôn xanh liền, kể cả lúc giữ sân.
 
 ## Huấn luyện bóng
 ```bash
@@ -46,6 +46,8 @@ python scripts/24_diagnose_ball.py --video test.mp4 --max-frames 600 --output ou
 python scripts/24_diagnose_ball.py --video test.mp4 --tiles --compare-filters --output outputs/diag_test_tiles
 ```
 Xem `diagnostics.json` bằng `--report ... --view tracking` (MP4 chỉ khi bật `--save-video`): số frame có candidate không phải accuracy, cần kiểm tra hình thực tế. So sánh full/tile, filtered và final measured. Dùng `--with-pose` để so với web, `--max-frames 0` cho cả video.
+
+Bản sửa giữ sân khi vạch bị che, phân loại điểm chạm IN/OUT theo phạm vi sân và kết quả fine-tune đã đo được ghi ở [docs/indoor_recovery.md](docs/indoor_recovery.md). Model fine-tune được lưu riêng; model cũ vẫn là mặc định vì ứng viên ngoài mục tiêu của bản mới tăng.
 
 Thêm 300–500 ảnh đã duyệt mỗi video mới, gồm cả frame âm tính. Ví dụ:
 ```bash

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { imagePoint, MAX_DRAWINGS, onReviewFrame } from "./review.mjs";
 
-export default function ReviewViewer({ Player, source, annotations, mediaRef, position, fps, drawings, onDrawingsChange,lineCalls=null }) {
+export default function ReviewViewer({ Player, source, annotations, mediaRef, position, fps, drawings, onDrawingsChange,lineCalls=null,touchEvents=[] }) {
   const viewportRef = useRef(null);
   const layerRef = useRef(null);
   const gesture = useRef(null);
@@ -88,7 +88,7 @@ export default function ReviewViewer({ Player, source, annotations, mediaRef, po
     <div ref={viewportRef} className={`video-frame replay-frame review-viewport ${tool === "move" ? "pan-tool" : "draw-tool"}`} tabIndex={0} aria-label="Khung xem lại: phóng to rồi kéo hình, hoặc chọn công cụ để vẽ"
       onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp} onLostPointerCapture={() => { gesture.current = null; setDraft(null); }}>
       <div ref={layerRef} className="review-layer" style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}>
-        <Player source={source} annotations={annotations} lineCalls={lineCalls} mediaRef={mediaRef} controls={false} />
+        <Player source={source} annotations={annotations} lineCalls={lineCalls} touchEvents={touchEvents} mediaRef={mediaRef} controls={false} />
         <svg className="review-drawings" viewBox={`0 0 ${size.width} ${size.height}`} aria-label="Nét phân tích thủ công">
           {[...visible, ...(draft ? [draft] : [])].map((drawing, index) => {
             const [x1, y1] = drawing.start, [x2, y2] = drawing.end;

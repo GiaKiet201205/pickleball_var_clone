@@ -654,6 +654,50 @@ def apply_default_in(calls, markers):
     return sorted(result,key=lambda e:e.get('frame_exact',e['frame']))
 
 
+def apply_court_bounds(calls, markers, projections, spans=None):
+    """Classify localized contacts by the detected outline: boundary is IN.
+
+    Retain existing measured calls. Convert unclassified contacts and obsolete
+    default-IN entries using the same court polygon shown on the video.
+    """
+    snapshots = {int(f): p for f, p in (projections or {}).items()}
+    keys = sorted(snapshots)
+    result = {(e['frame'], e.get('source')): dict(e) for e in calls}
+    candidates = {(e['frame'], e.get('source')): e for e in markers}
+    candidates.update({k: e for k, e in result.items() if e.get('decision_method') == 'user_default_in'})
+    for key, marker in candidates.items():
+        if key in result and result[key].get('decision_method') != 'user_default_in':continue
+        point = marker.get('image_xy')
+        if point is None or np.shape(point) != (2,) or not np.isfinite(point).all():continue
+        frame = float(marker.get('frame_exact', marker['frame']))
+        lower = -np.inf
+        if spans:
+            span = next((s for s in spans if s['start'] <= frame <= s['end']), None)
+            if span is None:continue
+            if marker.get('scene_id') is not None and marker['scene_id'] != span.get('scene_id'):continue
+            lower = span['start']
+        index = bisect.bisect_right(keys, frame) - 1
+        polygon = None
+        while index >= 0 and keys[index] >= lower:
+            snapshot = snapshots[keys[index]]
+            if snapshot and snapshot.get('corners') is not None:
+                corners = np.asarray(snapshot['corners'], np.float32)
+                if (corners.shape == (4, 2) and np.isfinite(corners).all()
+                        and cv2.isContourConvex(corners) and abs(cv2.contourArea(corners)) > 1e-3):
+                    polygon = corners
+                    break
+            index -= 1
+        if polygon is None:
+            if key in result and result[key].get('decision_method') == 'user_default_in':result.pop(key)
+            continue
+        verdict = 'IN' if cv2.pointPolygonTest(polygon, tuple(map(float, point)), True) >= -1e-4 else 'OUT'
+        result[key] = dict(marker, frame_exact=frame, verdict=verdict,
+            decision_code=1 if verdict == 'IN' else 2, result_kind='single_camera_estimate',
+            decision_method='detected_court_bounds', rule_reason='inside_court' if verdict == 'IN' else 'outside_court',
+            estimated=True, line_call_confidence='estimated', needs_review=False)
+    return sorted(result.values(), key=lambda e: e.get('frame_exact', e['frame']))
+
+
 def public_landing_estimates(events,geometry_result):
     """Expose binary *estimates*, not confirmed bounces or official calls.
 

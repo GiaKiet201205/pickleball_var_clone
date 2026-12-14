@@ -20,6 +20,54 @@ export function defaultInCalls(calls, markers) {
   return result.sort((a,b)=>a.t-b.t);
 }
 
+export function contactBoundsVerdict(point,corners) {
+  if(!Array.isArray(point) || point.length!==2 || !point.every(Number.isFinite) ||
+      !Array.isArray(corners) || corners.length!==4 || corners.some(p=>!Array.isArray(p) || p.length!==2 || !p.every(Number.isFinite)))return null;
+  let area=0,inside=false;
+  const [x,y]=point;
+  for(let i=0,j=corners.length-1;i<corners.length;j=i++){
+    const [ax,ay]=corners[j],[bx,by]=corners[i];
+    area+=ax*by-bx*ay;
+  }
+  if(Math.abs(area)<.002)return null;
+  for(let i=0,j=corners.length-1;i<corners.length;j=i++){
+    const [ax,ay]=corners[j],[bx,by]=corners[i];
+    const cross=(x-ax)*(by-ay)-(y-ay)*(bx-ax);
+    if(Math.abs(cross)<=1e-4*Math.max(1,Math.hypot(bx-ax,by-ay)) &&
+        x>=Math.min(ax,bx)-1e-4 && x<=Math.max(ax,bx)+1e-4 && y>=Math.min(ay,by)-1e-4 && y<=Math.max(ay,by)+1e-4)return 'IN';
+    if((ay>y)!==(by>y) && x<(bx-ax)*(y-ay)/(by-ay)+ax)inside=!inside;
+  }
+  return inside ? 'IN' : 'OUT';
+}
+
+export function resultLandingCalls(result) {
+  const calls=(result?.landing_estimates || []).filter(call=>call.decision_method!=='user_default_in').map(call=>({...call}));
+  const markers=[...(result?.contact_markers || []),...(result?.landing_estimates || []).filter(call=>call.decision_method==='user_default_in')];
+  const snapshots=Object.entries(result?.court_projections || {}).map(([f,p])=>({frame:Number(f),corners:p?.corners,scene_id:p?.scene_id}));
+  if(!snapshots.length)for(const a of result?.annotations || [])snapshots.push({frame:a.frame,corners:a.court_corners,scene_id:a.scene_id,accepted:a.primary_view?.accepted});
+  snapshots.sort((a,b)=>a.frame-b.frame);
+  for(const marker of markers){
+    if(marker.type!=='bounce' || !Number.isFinite(marker.t) || calls.some(call=>call.frame===marker.frame && call.source===marker.source))continue;
+    const frame=marker.frame_exact ?? marker.frame;
+    const spans=result?.meta?.analysis_spans;
+    const span=spans?.length ? spans.find(s=>s.start<=frame && frame<=s.end) : null;
+    if(spans?.length && !span || span && marker.scene_id!=null && marker.scene_id!==span.scene_id)continue;
+    let lo=0,hi=snapshots.length;
+    while(lo<hi){const mid=(lo+hi)>>>1;if(snapshots[mid].frame<=frame)lo=mid+1;else hi=mid;}
+    let verdict=null;
+    for(let i=lo-1;i>=0 && (!span || snapshots[i].frame>=span.start);i--){
+      const s=snapshots[i];
+      if(s.accepted===false)break;
+      if(marker.scene_id!=null && s.scene_id!=null && marker.scene_id!==s.scene_id)break;
+      verdict=contactBoundsVerdict(marker.image_xy,s.corners);
+      if(verdict)break;
+    }
+    if(verdict)calls.push({...marker,verdict,decision_code:verdict==='IN'?1:2,result_kind:'single_camera_estimate',
+      decision_method:'detected_court_bounds',rule_reason:verdict==='IN'?'inside_court':'outside_court',estimated:true,needs_review:false});
+  }
+  return calls.filter(call=>[1,2].includes(call.decision_code) && ['IN','OUT'].includes(call.verdict)).sort((a,b)=>a.t-b.t);
+}
+
 // A frame remains on screen from its PTS until the next frame's PTS.
 // Nearest-neighbour selection can draw the NEXT frame before it is displayed.
 export function annotationAt(annotations, time) {
@@ -139,6 +187,16 @@ export function visibleContactMarkers(events,time,sceneId) {
     Number.isFinite(e.t) && time>=e.t && time-e.t<1.2 &&
     (sceneId==null || e.scene_id==null || e.scene_id===sceneId) &&
     Array.isArray(e.image_xy) && e.image_xy.length===2 && e.image_xy.every(Number.isFinite));
+}
+
+export function visibleUncalledContacts(markers,calls,time,sceneId) {
+  return uncalledContactMarkers(visibleContactMarkers(markers,time,sceneId),calls);
+}
+
+export function uncalledContactMarkers(markers,calls) {
+  return markers.filter(marker=>marker.type==='bounce' && marker.result_kind==='contact_review_marker' &&
+    Number.isFinite(marker.t) && Array.isArray(marker.image_xy) && marker.image_xy.length===2 && marker.image_xy.every(Number.isFinite) &&
+    !(calls || []).some(call=>call.frame===marker.frame && call.source===marker.source));
 }
 
 export function landingCallLabel(call) {

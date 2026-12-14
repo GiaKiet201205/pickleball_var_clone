@@ -342,6 +342,12 @@ class LiveEventSummary:
         events=refine_bounce_locations(events,ball,fps,view)
         if near_projections:
             events=apply_near_half_calls(events,players,near_projections,fps,cfg,automatic=True)
+            if cfg['analyze'].get('contact_bounds_policy',True):
+                from pickvar.paint_geometry import apply_court_bounds
+                localized=[e for e in events if e['type']=='bounce' and e.get('ground_contact') in ('confirmed','estimated')]
+                existing=[e for e in localized if e.get('verdict') in ('IN','OUT')]
+                classified={(e['frame'],e.get('source')):e for e in apply_court_bounds(existing,localized,near_projections,analysis_spans)}
+                events=[classified.get((e['frame'],e.get('source')),e) for e in events]
         events=[e for e in events if e['type']=='bounce']
         if cfg['analyze']['court'].get('strict_var', False):
             from pickvar.adjudication import strict_candidate
@@ -532,6 +538,8 @@ def _run_analysis(
                 "ball_seg": ball.get("seg") if ball else None,
                 "ball": [round(ball["x"], 1), round(ball["y"], 1)] if ball and ball.get("state") in ("det","pred") else None,
                 "court_corners":(video_meta.get("near_court") or {}).get("corners"),
+                "court_held":bool((video_meta.get("near_court") or {}).get("geometry_held")),
+                "court_background_verified":bool((video_meta.get("near_court") or {}).get("background_verified")),
                 "players": live_people,
                 "primary_view":video_meta.get("primary_view"),
             }
@@ -595,11 +603,13 @@ def _run_analysis(
         landing_estimates=[]
         contact_markers=[]
         if binary_upload:
-            from pickvar.paint_geometry import public_landing_estimates, public_contact_markers, apply_default_in
+            from pickvar.paint_geometry import public_landing_estimates, public_contact_markers, apply_court_bounds
             geometry=result["full_court_geometry"]
             landing_estimates=public_landing_estimates(result["events"],geometry)
             contact_markers=public_contact_markers(result["events"],geometry)
-            landing_estimates=apply_default_in(landing_estimates,contact_markers)
+            landing_estimates=apply_court_bounds(landing_estimates,contact_markers,
+                result.get('court_projections',{}),result['meta'].get('analysis_spans'))
+            result['meta']['contact_bounds_policy']='inside_in_outside_out'
             trajectory_exits=result.get("trajectory_exits",[])
             result["meta"]["trajectory_exit_count"]=len(trajectory_exits)
             print("[VAR] OUT trajectory (inferred, no ground contact):",[(e["frame"],round(e["t"],3)) for e in trajectory_exits],flush=True)
@@ -699,7 +709,7 @@ def _run_analysis(
                 "heatmap_space": ('court_meters' if result['meta']['calibrated'] else 'normalized_court') if heatmap else 'unavailable',
                 "events": events,
                 **({"landing_estimates":landing_estimates,"trajectory_exits":trajectory_exits,
-                    "contact_markers":contact_markers} if binary_upload else {}),
+                    "contact_markers":contact_markers,"court_projections":result.get('court_projections',{})} if binary_upload else {}),
                 "annotations": annotations,
             },
             _analysis=review_analysis,
