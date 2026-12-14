@@ -166,7 +166,6 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
   if (!annotations.length) return;
   const annotation = annotationAt(annotations, mediaTime);
   const courtAnnotation=live ? courtAnnotationAt(annotations,mediaTime) : annotation;
-  if (annotation?.primary_view?.accepted===false && !annotation.ball_independent) return;
   const peopleAnnotation=peopleAnnotationAt(annotations,mediaTime);
 
   const fit = Math.min(width / video.videoWidth, height / video.videoHeight);
@@ -175,6 +174,7 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
   if (courtAnnotation?.court_corners?.length===4) {
     drawCourtMarkings(context,courtAnnotation.court_corners,fit,offsetX,offsetY,ratio);
   }
+  if (annotation?.primary_view?.accepted===false && !annotation.ball_independent) return;
   for (const player of peopleAnnotation?.players || []) {
     const [x1, y1, x2, y2] = player.bbox;
     const x = offsetX + x1 * fit;
@@ -442,7 +442,14 @@ function App() {
           committedEvents.current=merged.committed;pendingEvents=merged.events;
         }
         const patch={...data.annotation,epoch:data.epoch};
-        if(data.lane==='scene')patch.court_display_received_time=mainVideoRef.current?.currentTime ?? patch.time;
+        if(data.lane==='scene' || data.lane==='ball')patch.court_split_lane=true;
+        if(data.lane==='scene'){
+          patch.court_scene_sample=true;
+          patch.court_scene_view=patch.primary_view;
+          patch.court_scene_corners=patch.court_corners;
+          patch.court_scene_reset=patch.court_reset===true;
+          patch.court_display_received_time=mainVideoRef.current?.currentTime ?? patch.time;
+        }
         liveAnnotationStore.current=upsertAnnotation(liveAnnotationStore.current,patch);
         pendingJob={...pendingJob,transport:'frames',state:mainVideoRef.current?.ended ? 'ended' : mainVideoRef.current?.paused ? 'paused' : 'watching'};
         if(data.snapshot)pendingJob.snapshot=data.snapshot;
@@ -643,7 +650,7 @@ function App() {
                   onVideoPlay={useFrameStream ? ()=>{streamClient.current?.connect();setJob(previous=>({...previous,state:'watching'}));} : undefined}
                   onVideoPause={useFrameStream ? event=>{const state=event.currentTarget.ended ? 'ended' : 'paused';setJob(previous=>previous ? {...previous,state} : previous);} : undefined}
                   onVideoEnded={useFrameStream ? ()=>setJob(previous=>previous ? {...previous,state:'ended'} : previous) : undefined}
-                  onVideoSeek={()=>{streamClient.current?.seek();pixelTrail.current?.reset();}}
+                  onVideoSeek={()=>{streamClient.current?.seek();pixelTrail.current?.reset();if(useFrameStream){liveAnnotationStore.current=[];setLiveAnnotations([]);}}}
                   onMediaTime={t=>{if(Math.abs(t-clockThrottle.current)>.20){clockThrottle.current=t;setMediaTime(t);}}}
 
                 />

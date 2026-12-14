@@ -149,11 +149,43 @@ export function ballTrail(annotations, time, duration = .28) {
 // this hold: their validity remains tied to the measured source timestamp.
 // Hold only the latest valid court briefly between live AI results.
  // Never carry a court through a rejected view or a missing current geometry.
+function stableSceneCourtAt(annotations,time,end,epoch) {
+  // The slow scene lane is authoritative for the display. Ball results can
+  // arrive with older or missing scene context and must not clear the court.
+  const candidates=[];
+  let latestScene=null;
+  for(let i=end;i>=0 && time-annotations[i].time<=4;i--){
+    const a=annotations[i];
+    if(a.epoch!==epoch)break;
+    if(!a.court_scene_sample)continue;
+    if(!latestScene)latestScene=a;
+    if(a.court_scene_reset || a.court_scene_view?.reason==='alternate_view'){
+      if(a.court_scene_view?.accepted!==false && a.court_scene_corners?.length===4)
+        candidates.push({...a,court_corners:a.court_scene_corners,court_time:a.time});
+      break;
+    }
+    if(a.court_scene_view?.accepted!==false && a.court_scene_corners?.length===4 &&
+      a.court_scene_corners.every(p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite)))
+      candidates.push({...a,court_corners:a.court_scene_corners,court_time:a.time});
+    if(candidates.length>=2)break;
+  }
+  const current=candidates[0];if(!current)return null;
+  const previous=candidates[1];
+  const start=current.court_display_received_time ?? current.time;
+  if(!previous || current.court_scene_view?.scene_id!==previous.court_scene_view?.scene_id || time>=start+.25)return current;
+  const weight=Math.max(0,Math.min(1,(time-start)/.25));
+  return {...current,court_corners:current.court_corners.map((p,i)=>p.map((v,j)=>previous.court_corners[i][j]+weight*(v-previous.court_corners[i][j])))};
+}
+
 export function courtAnnotationAt(annotations,time) {
   let lo=0,hi=annotations.length;
   while(lo<hi){const mid=(lo+hi)>>>1;if(annotations[mid].time<=time+1e-5)lo=mid+1;else hi=mid;}
   const latest=annotations[lo-1];
-  if(!latest || latest.primary_view?.accepted===false ||
+  if(!latest)return null;
+  // Split-lane results always carry an explicit scene sample marker.
+  if(latest.court_scene_sample!==undefined || latest.court_split_lane===true)
+    return stableSceneCourtAt(annotations,time,lo-1,latest.epoch);
+  if(latest.primary_view?.accepted===false ||
       latest.court_corners!==undefined && latest.court_corners?.length!==4)return null;
   const candidates=[];
   for(let i=lo-1;i>=0 && time-annotations[i].time<=2.;i--){

@@ -218,3 +218,15 @@ test('v2 shows a recent measured trail without drawing predicted positions or cr
  assert.deepEqual(ballTrail([a,b,c],1.7),[]);
  assert.deepEqual(ballTrail([a,b,c,{...base,time:1.2,primary_view:{scene_id:2},ball:null}],1.3),[]);
 });
+
+test('split lane holds court through missing scene and delayed ball context; expires and resets',()=>{
+ const corners=[[0,0],[100,0],[120,150],[-20,150]];
+ const scene=(time,extra={})=>({time,epoch:0,court_split_lane:true,court_scene_sample:true,court_scene_view:{accepted:true,scene_id:1},court_scene_corners:corners,...extra});
+ const ball=(time,extra={})=>({time,epoch:0,court_split_lane:true,primary_view:null,...extra});
+ const a=scene(1), miss=scene(1.5,{court_scene_corners:null,court_scene_view:{accepted:false,reason:'main_view_not_visible',scene_id:2}});
+ assert.deepEqual(courtAnnotationAt([a,miss,ball(2)],2.1).court_corners,corners);
+ assert.equal(courtAnnotationAt([a,miss,ball(5.1)],5.1),null);
+ assert.equal(courtAnnotationAt([a,scene(2,{court_scene_reset:true,court_scene_corners:null}),ball(2.1)],2.2),null);
+ assert.equal(courtAnnotationAt([a,ball(2,{epoch:1})],2.1),null);
+ assert.deepEqual(courtAnnotationAt([a,scene(2,{court_scene_reset:true}),ball(2.1)],2.2).court_corners,corners);
+});

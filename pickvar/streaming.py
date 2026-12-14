@@ -219,11 +219,18 @@ class FrameStreamAnalyzer:
         refit_due=self.static_court is not None and (self.last_refit_t is None or t-self.last_refit_t>=float(acfg.get('live_court_refit_s',.75)))
         if refit_due:self.last_refit_t=t
         accepted=self.camera is not None
+        # Display-only cut signal; a temporary paint miss is not a camera cut.
+        court_reset=bool(cut)
         if self.primary is not None and self.static_court is not None and not refit_due:
             self.primary.changed=False;self.primary.accepted=True;self.primary.reason='static_camera_hold';self.primary.last_good=f;self.primary.previous=small
         elif self.primary is not None:
             self.primary.fps=self.sample_fps;self.primary.interval=max(1,round(self.sample_fps*(float(self.cfg['analyze'].get('stream_court_interval_s',.25)) if self.near.stabilize else .5)))
+            previous_view=self.primary.previous
+            if previous_view is not None:
+                difference=np.abs(small-previous_view)
+                court_reset=court_reset or bool(difference.mean()>12 and np.percentile(difference,90)>40)
             accepted=self.primary.update(f,frame)
+            court_reset=court_reset or self.primary.reason=='alternate_view'
             if self.primary.changed:
                 self.near.reset_geometry()
                 self._reset_live_engine()
@@ -425,7 +432,7 @@ class FrameStreamAnalyzer:
                         transport='frames',frame_index_is_estimated=True,view=self.view if self.camera else None,players=public_people,
                         ball=[point['x'],point['y']] if point and point.get('state') in ('det','pred') else None,
                         court_corners=(self.projections.get(f) or {}).get('corners'),
-                        court_time=t,court_held=bool((self.projections.get(f) or {}).get('geometry_held')),
+                        court_time=t,court_reset=court_reset,court_held=bool((self.projections.get(f) or {}).get('geometry_held')),
                         court_background_verified=bool((self.projections.get(f) or {}).get('background_verified')),
                         ball_state=point.get('state') if point else None,ball_seg=point.get('seg') if point else None,
                         ball_radius_px=point.get('radius_px') if point else None,
