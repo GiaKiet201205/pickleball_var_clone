@@ -73,3 +73,13 @@ test('uploaded video requests the live file scope, without a file upload',()=>{
  assert.deepEqual(JSON.parse(socket.sent[0]),{type:'start',camera:'top',mode:'doubles',source:'file'});
  assert.equal(socket.sent.length,1);
 });
+
+
+test('out-of-order JPEG encoders cannot build a stale frame backlog',async()=>{
+ const resolvers=[];
+ const {client,socket,video}=setup({maxInFlight:2,encode:()=>new Promise(resolve=>resolvers.push(resolve))});
+ const first=client.submit(video,{mediaTime:1}),second=client.submit(video,{mediaTime:1.04});
+ resolvers[1](new Uint8Array([1]).buffer);assert.equal(await second,true);
+ resolvers[0](new Uint8Array([1]).buffer);assert.equal(await first,false);
+ assert.equal(socket.sent.length,2);assert.equal(client.skipped,1);
+});
