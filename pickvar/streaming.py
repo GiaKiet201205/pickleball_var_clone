@@ -190,7 +190,7 @@ class FrameStreamAnalyzer:
                 
         accepted=self.camera is not None
         if self.primary is not None and self.static_court is not None:
-            self.primary.changed=False;self.primary.accepted=True;self.primary.reason='static_camera_hold';self.primary.last_good=f
+            self.primary.changed=False;self.primary.accepted=True;self.primary.reason='static_camera_hold';self.primary.last_good=f;self.primary.previous=small
         elif self.primary is not None:
             self.primary.fps=self.sample_fps;self.primary.interval=max(1,round(self.sample_fps*(float(self.cfg['analyze'].get('stream_court_interval_s',.25)) if self.near.stabilize else .5)))
             accepted=self.primary.update(f,frame)
