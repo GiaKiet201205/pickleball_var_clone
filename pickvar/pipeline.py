@@ -6,6 +6,7 @@ from collections import defaultdict, Counter
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 from .config import ROOT, resolve
 from .calibration_registry import find_calibration
