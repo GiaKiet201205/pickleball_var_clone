@@ -68,6 +68,7 @@ class FrameStreamAnalyzer:
         self.labels={};self.tracked=Counter();self.events=[];self.event_cursor=0;self.heat=Counter()
         self.intervals=deque(maxlen=20);self.sample_fps=30.;self.started=time.perf_counter();self.frames_seen=0
         self.max_seen_time=-1.;self.review_until=-1.;self.primary=None;self.near=None;self.previous_small=None
+        self.ball_candidate_frames=0;self.ball_measured_frames=0;self.ball_candidate_count=0;self.court_rejected_frames=0
 
     def _configure(self,camera):
         self.camera=camera;self.view='topdown' if camera=='top' else 'side'
@@ -177,10 +178,15 @@ class FrameStreamAnalyzer:
             self.tracker.kf=None;self.tracker.last_measurement=None;self.tracker._static.clear();self.tracker._pending=[];self.tracker._pending_frame=None
         acfg=self.cfg['analyze'];realtime=bool(acfg.get('stream_realtime',False))
         point=None;persons=[];current_labels={}
-        if accepted:
+        # Court validity gates ground calls, not independent ball detection.
+        # A temporarily occluded or unrecognized court must not starve YOLO.
+        detect_ball=accepted or bool(acfg.get('stream_ball_without_court',False) and self.models)
+        if not accepted:self.court_rejected_frames+=1
+        if detect_ball:
             detector,pose=self.models[:2]
             self.near.interval=self.primary.interval if self.near.stabilize and self.primary is not None else max(1,round(self.sample_fps*.5))
-            if self.primary is not None and self.primary.last_check==f:
+            if not accepted:snapshot=None
+            elif self.primary is not None and self.primary.last_check==f:
                 snapshot,_=self.near.update(f,frame,detected=self.primary.detected)
             else:snapshot,_=self.near.update(f,frame)
             self.projections[f]=snapshot
@@ -197,6 +203,7 @@ class FrameStreamAnalyzer:
                 detector.side_recovery.people=next(reversed(self.people.values()),[])
                 if cut or sparse or self.primary and self.primary.changed:detector.side_recovery.previous=None
             self.tracker.current_dt=max(.01,gap*self.tracking_fps) if gap is not None else 1.
+            self.tracker.acquire_max_gap=max(1.,self.tracking_fps*float(acfg.get('stream_max_observation_gap',.45)))
             force_models=cut or sparse or bool(self.primary and self.primary.changed)
             refresh_ball=force_models or self.last_full_ball_t is None or t-self.last_full_ball_t>=float(acfg.get('stream_full_ball_interval_s',.25)) or self.camera=='side' and self.tracker.kf is None
             bounded=realtime and callable(getattr(type(detector),'realtime_frame',None))
@@ -208,7 +215,9 @@ class FrameStreamAnalyzer:
                 if detector.live_ball_path=='full_frame':self.last_full_ball_t=t
             else:dets=detector(frame)
             if not bounded and (acfg.get('ball_local_recovery',True) or acfg.get('ball_model_roi_recovery',False)):dets.extend(detector.recover(frame,self.tracker,dets))
+            self.ball_candidate_count=len(dets);self.ball_candidate_frames+=int(bool(dets))
             point=self.tracker.update(t*self.tracking_fps,dets,dt=self.tracker.current_dt)
+            self.ball_measured_frames+=int(bool(point and point.get('state')=='det'))
             if point:
                 if point.get('state')=='det' and callable(getattr(type(detector),'radius_at',None)):
                     point['radius_px']=detector.radius_at([point['x'],point['y']])
@@ -247,9 +256,10 @@ class FrameStreamAnalyzer:
                 if p.get('state','det')=='det' and xy is not None and np.isfinite(xy).all() and 0<=xy[0]<=1 and 0<=xy[1]<=1:
                     self.heat[min(23,int(xy[0]*24)),min(52,int(xy[1]*53))]+=1
             # Scene identity changes at gaps; keep it until the next break.
-            if not self.spans or self.spans[-1]['end']!=f-1 or sparse or cut or (self.primary and self.primary.changed):
-                self.spans.append(dict(start=f,end=f,scene_id=f))
-            else:self.spans[-1]['end']=f
+            if accepted:
+                if not self.spans or self.spans[-1]['end']!=f-1 or sparse or cut or (self.primary and self.primary.changed):
+                    self.spans.append(dict(start=f,end=f,scene_id=f))
+                else:self.spans[-1]['end']=f
         else:self.projections[f]=None
         # Three source frames at 30 FPS are a tenth of a second, not three
         # received samples. Keep enough points to fit each floor-flight leg.
@@ -275,7 +285,7 @@ class FrameStreamAnalyzer:
                         court_background_verified=bool((self.projections.get(f) or {}).get('background_verified')),
                         ball_state=point.get('state') if point else None,ball_seg=point.get('seg') if point else None,
                         ball_radius_px=point.get('radius_px') if point else None,
-                        primary_view=self.primary.status() if self.primary else None)
+                        ball_independent=bool(detect_ball),primary_view=self.primary.status() if self.primary else None)
         public_summary=[dict(id=label,team=('A' if label=='P1' else 'B') if self.mode=='singles' else ('A' if label in ('P1','P2') else 'B'),
                              hit_count=0,tracked_frames=self.tracked[label]) for label in ('P1','P2')+(() if self.mode=='singles' else ('P3','P4'))]
         # Bound temporal observations independently of video/camera duration.
@@ -289,6 +299,7 @@ class FrameStreamAnalyzer:
         return dict(type='frame_result',epoch=epoch,sequence=header['sequence'],annotation=annotation,events_delta=added,provisional_events=preview,
                     effective_camera=self.camera,source_time=t,source_fps=source_fps,sample_fps=self.sample_fps,
                     frame_processing_ms=round(elapsed*1000,1),received_fps=round(1/float(np.median(self.intervals)),2) if self.intervals else 0,coverage_limited=sparse or self.sample_fps<source_fps*.6,
+                    ball_diagnostics=dict(received_frames=self.frames_seen,candidate_frames=self.ball_candidate_frames,measured_frames=self.ball_measured_frames,candidates=self.ball_candidate_count,court_rejected_frames=self.court_rejected_frames),
                     near_court_status=self.near.status() if self.near else dict(ready=False,message='Đang tìm góc sân trên khung hiện tại.'),
                     snapshot=dict(camera=self.camera,mode=self.mode,meta=dict(width=frame.shape[1],height=frame.shape[0],fps=source_fps,calibrated=False,
                                      near_court_status=self.near.status() if self.near else None,transport='frames'),
