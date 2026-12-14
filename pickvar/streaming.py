@@ -99,16 +99,16 @@ class FrameStreamAnalyzer:
         self.primary=PrimaryViewGate(self.sample_fps,self.view,background_hold=acfg.get('court_background_hold',False)) if camera=='side' and acfg.get('side_primary_view_only',True) else None
         self.near=NearCourtTracker(self.sample_fps,view=self.view,full_court=camera=='top' or acfg.get('side_court_scope','near')=='full',stabilize=acfg.get('side_court_stabilize',False),background_hold=acfg.get('court_background_hold',False))
 
-    def _reset_live_engine(self):
+    def _reset_live_engine(self, reset_schedule=False):
         self.live_engine=None;self.engine_fps=None;self.engine_base=None;self.engine_segment+=1;self.engine_clock.clear();self.engine_events=[]
-        self.last_global_wall=None;self.last_global_source=None;self.last_global_sample=None
+        if reset_schedule:self.last_global_wall=None;self.last_global_source=None;self.last_global_sample=None
         self.static_court=None;self.static_check_t=None;self.static_reference=None;self.cached_people=[];self.scene_corners=None
 
     def _reset_temporal(self):
         if self.identity:self.identity.reset_motion()
         self.visual_samples.clear();self.motion_samples.clear();self.raw.clear();self.people.clear();self.projections.clear();self.spans.clear();self.intervals.clear()
         self.previous_t=None;self.previous_small=None
-        self._reset_live_engine()
+        self._reset_live_engine(reset_schedule=True)
         self.last_full_ball_t=None;self.last_people_t=None;self.last_people_full_t=None;self.last_summary_t=None
         if self.models:
             self.tracker.kf=None;self.tracker.last_measurement=None;self.tracker._static.clear();self.tracker._pending=[];self.tracker._pending_frame=None
@@ -371,7 +371,7 @@ class FrameStreamAnalyzer:
                         court_background_verified=bool((self.projections.get(f) or {}).get('background_verified')),
                         ball_state=point.get('state') if point else None,ball_seg=point.get('seg') if point else None,
                         ball_radius_px=point.get('radius_px') if point else None,
-                        ball_independent=bool(detect_ball),primary_view=self.primary.status() if self.primary else None)
+                        live_v2=multi,ball_independent=bool(detect_ball),primary_view=self.primary.status() if self.primary else None)
         public_summary=[dict(id=label,team=('A' if label=='P1' else 'B') if self.mode=='singles' else ('A' if label in ('P1','P2') else 'B'),
                              hit_count=0,tracked_frames=self.tracked[label]) for label in ('P1','P2')+(() if self.mode=='singles' else ('P3','P4'))]
         # Bound temporal observations independently of video/camera duration.
