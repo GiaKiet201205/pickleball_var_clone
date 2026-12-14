@@ -16,8 +16,10 @@ export class LivePlayback {
   tick() {
     const v=this.video;
     if(!this.processing) {
-      if(this.buffering && this.wantsPlay)v.play()?.catch(()=>{this.wantsPlay=false;});
-      this.setBuffer(false);return;
+      const resume=this.buffering && this.wantsPlay;
+      this.setBuffer(false);
+      if(resume && v.paused)v.play()?.catch(()=>{this.wantsPlay=false;});
+      return;
     }
     if(v.currentTime>this.ready+.025) {
       // Clamp only while AI is running. VAR and finished-video seeking remain free.
