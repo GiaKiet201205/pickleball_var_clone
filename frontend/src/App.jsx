@@ -369,7 +369,7 @@ function App() {
     clockThrottle.current=0;
     committedEvents.current=[];eventArrivals.current=new Map();setLiveAnnotations([]);setLiveEvents([]);setMediaTime(0);setReviewRequest(null);setJobId(null);
     setJob({transport:'frames',state:'ready',mode});
-    const client=new FrameStreamClient({url:frameSocketUrl(API_BASE),camera,mode,maxInFlight:2,ballObservations:t=>pixelTrail.current?.observations(t) || [],
+    const client=new FrameStreamClient({url:frameSocketUrl(API_BASE),camera,mode,source:cameraStream ? 'camera' : 'file',maxInFlight:2,ballObservations:t=>pixelTrail.current?.observations(t) || [],
       onStatus:status=>{if(!active)return;if(status.state==='error')setError(status.message);
         if(status.id)setJobId(status.id);
         setJob(previous=>({...previous,transport:'frames',connection:status.state}));
