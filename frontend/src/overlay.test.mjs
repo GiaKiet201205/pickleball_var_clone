@@ -174,3 +174,14 @@ test('only bracketed interpolation joins a short measured trail',()=>{
  points[2].ball_state='pred';points[2].ball_bracketed=true;
  assert.deepEqual(ballTrail(points,4/30).map(p=>p.frame),[3,4]);
 });
+
+
+test('live court holds briefly between AI frames, never through rejected geometry',async()=>{
+ const {courtAnnotationAt}=await import('./overlay.mjs');
+ const a={time:1,court_corners:[[0,0],[10,0],[10,10],[0,10]],primary_view:{accepted:true}};
+ assert.equal(courtAnnotationAt([a],1.4),a);
+ assert.equal(courtAnnotationAt([a],1.7),null);
+ assert.equal(courtAnnotationAt([a,{time:1.2,primary_view:{accepted:false}}],1.3),null);
+ assert.equal(courtAnnotationAt([a,{time:1.2,court_corners:null}],1.3),null);
+ assert.equal(courtAnnotationAt([a],.9),null);
+});

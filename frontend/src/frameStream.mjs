@@ -23,7 +23,7 @@ export function mergeStreamEvents(committed,delta,preview) {
 export class FrameStreamClient {
   constructor({url,camera,mode,source='camera',onResult=()=>{},onStatus=()=>{},socketFactory=u=>new WebSocket(u),encode=null,ballObservations=()=>[],maxInFlight=1,now=()=>performance.now()}) {
     Object.assign(this,{url,camera,mode,source,onResult,onStatus,socketFactory,now,ballObservations});
-    this.socket=null;this.ready=false;this.busy=false;this.closed=false;this.epoch=0;this.sequence=0;this.lastTime=-1;
+    this.socket=null;this.ready=false;this.busy=false;this.closed=false;this.epoch=0;this.sequence=0;this.lastTime=-1;this.lastSentTime=-1;
     this.maxInFlight=Math.max(1,Math.min(2,maxInFlight));this.pending=new Map();this.encoding=0;
     this.skipped=0;this.previousTime=null;this.intervals=[];
     let canvas;
@@ -53,7 +53,7 @@ export class FrameStreamClient {
     socket.onerror=()=>this.onStatus({state:'error',message:'Không kết nối được AI trực tiếp.'});
     socket.onclose=()=>{this.ready=false;this.pending.clear();this.busy=false;if(!this.closed)this.onStatus({state:'error',message:'Kết nối AI đã đóng. Bấm bắt đầu phiên mới để kết nối lại.'});};
   }
-  seek() {this.epoch++;this.lastTime=-1;this.previousTime=null;this.intervals=[];}
+  seek() {this.epoch++;this.lastTime=-1;this.lastSentTime=-1;this.previousTime=null;this.intervals=[];}
   async submit(video,metadata={}) {
     if(this.closed || video.paused || video.ended || video.seeking || !video.videoWidth)return false;
     this.connect();
@@ -69,6 +69,9 @@ export class FrameStreamClient {
       const ballPixels=this.ballObservations(t);
       const jpeg=await this.encode(video);
       if(this.closed || epoch!==this.epoch || video.paused || video.seeking){return false;}
+      // Encoders may finish out of order. Do not send a stale frame after a newer one.
+      if(t<=this.lastSentTime){this.skipped++;return false;}
+      this.lastSentTime=t;
       const delta=this.intervals.length ? [...this.intervals].sort((a,b)=>a-b)[this.intervals.length>>>1] : 1/30;
       const fps=Math.min(120,Math.max(1,Math.round(1/delta)));
       const header={time:t,fps,epoch,sequence:++this.sequence};

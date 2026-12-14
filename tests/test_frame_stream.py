@@ -206,3 +206,36 @@ class EncodedDuplicateBallTests(unittest.TestCase):
         tracker.update(0,[(100,100,.9)]);tracker.update(1,[(120,100,.9)])
         for f in range(2,7):tracker.update(f,[(120,100,.9)])
         self.assertEqual(tracker.kf.s[2],0.)
+
+
+class RealtimeDetectorBudgetTests(unittest.TestCase):
+    def detector(self):
+        from pickvar.detectors import BallDetector
+        ball=BallDetector.__new__(BallDetector)
+        ball.imgsz=1280;ball.conf=.05;ball.tiles_enabled=True;ball.tile_imgsz=768
+        ball.tile_overlap=.2;ball.tile_trigger_conf=.45;ball._last_sizes=[]
+        ball._predict=MagicMock(return_value=[])
+        return ball
+
+    def test_missing_ball_limits_search_to_full_frame_and_one_tile(self):
+        detector=self.detector();tracker=MagicMock();tracker.kf=None
+        image=np.zeros((720,1280,3),np.uint8)
+        for _ in range(6):
+            detector._predict.reset_mock();detector.realtime_frame(image,tracker)
+            self.assertEqual(detector._predict.call_count,2)
+            self.assertEqual(detector._predict.call_args_list[0].args[1],1280)
+            self.assertEqual(detector._predict.call_args_list[1].args[1],768)
+
+    def test_tracked_ball_uses_crop_only_when_unambiguous(self):
+        detector=self.detector();tracker=MagicMock();tracker.kf.s=np.array([200.,200.,0.,0.]);tracker.missed=0;tracker.current_dt=1.;tracker.gate_px=80
+        detector._predict.return_value=[(80.,80.,.9)]
+        result=detector.realtime_frame(np.zeros((720,1280,3),np.uint8),tracker)
+        self.assertEqual(detector._predict.call_count,1)
+        self.assertEqual(result[0][:2],(200.,200.))
+        self.assertEqual(detector.live_ball_path,'measured_crop')
+
+    def test_crop_miss_falls_back_without_four_tiles(self):
+        detector=self.detector();tracker=MagicMock();tracker.kf.s=np.array([200.,200.,0.,0.]);tracker.missed=0;tracker.current_dt=1.;tracker.gate_px=80
+        detector.realtime_frame(np.zeros((720,1280,3),np.uint8),tracker)
+        self.assertEqual(detector._predict.call_count,2)
+        self.assertEqual(detector.live_ball_path,'full_frame')

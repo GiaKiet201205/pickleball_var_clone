@@ -122,6 +122,16 @@ export function ballTrail(annotations, time, duration = .28) {
 
 // Player identity may survive a brief detector miss. Ball positions never use
 // this hold: their validity remains tied to the measured source timestamp.
+// Hold only the latest valid court briefly between live AI results.
+ // Never carry a court through a rejected view or a missing current geometry.
+export function courtAnnotationAt(annotations,time) {
+  let lo=0,hi=annotations.length;
+  while(lo<hi){const mid=(lo+hi)>>>1;if(annotations[mid].time<=time+1e-5)lo=mid+1;else hi=mid;}
+  const item=annotations[lo-1];
+  if(!item || item.primary_view?.accepted===false || item.court_corners?.length!==4)return null;
+  return time-item.time<=.65 ? item : null;
+}
+
 export function peopleAnnotationAt(annotations,time) {
   let low=0,high=annotations.length;
   while(low<high){const mid=(low+high)>>>1;if(annotations[mid].time<=time+1e-5)low=mid+1;else high=mid;}
