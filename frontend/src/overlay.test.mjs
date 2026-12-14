@@ -185,3 +185,12 @@ test('live court holds briefly between AI frames, never through rejected geometr
  assert.equal(courtAnnotationAt([a,{time:1.2,court_corners:null}],1.3),null);
  assert.equal(courtAnnotationAt([a],.9),null);
 });
+
+
+test('v2 shows a recent measured trail without drawing predicted positions or crossing scenes',()=>{
+ const base={transport:'frames',live_v2:true,epoch:0,primary_view:{accepted:true,scene_id:1},ball_seg:1,sample_fps:20};
+ const a={...base,time:1,ball:[1,2],ball_state:'det'},b={...base,time:1.05,ball:[3,4],ball_state:'pred'},c={...base,time:1.10,ball:[5,6],ball_state:'det'};
+ assert.deepEqual(ballTrail([a,b,c],1.30).map(p=>p.time),[1,1.1]);
+ assert.deepEqual(ballTrail([a,b,c],1.7),[]);
+ assert.deepEqual(ballTrail([a,b,c,{...base,time:1.2,primary_view:{scene_id:2},ball:null}],1.3),[]);
+});

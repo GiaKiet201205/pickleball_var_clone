@@ -158,7 +158,7 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
     context.beginPath();
     context.moveTo(offsetX+trail[i-1].ball[0]*fit,offsetY+trail[i-1].ball[1]*fit);
     context.lineTo(offsetX+trail[i].ball[0]*fit,offsetY+trail[i].ball[1]*fit);
-    const fade=Math.max(0,1-(mediaTime-trail.at(-1).time)/.5);
+    const fade=Math.max(0,1-(mediaTime-trail.at(-1).time)/.6);
     context.strokeStyle=`rgba(66,227,194,${(.08+.6*i/trail.length)*fade})`;
     context.lineWidth=(.6+.8*i/trail.length)*ratio;
     context.stroke();
@@ -178,7 +178,7 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
   canvas.dataset.callTime=visibleCall ? String(visibleCall.ground_time ?? visibleCall.t) : "";
   if (visibleCall && isBinaryLandingCall(visibleCall)) {
     const call={...visibleCall,estimated:visibleCall.estimated ?? (visibleCall.needs_review || visibleCall.line_call_confidence === "estimated")};
-    const label=landingCallLabel(call);
+    const label=landingCallLabel(call)+(live && call.event_status==='provisional' ? ' · tạm tính' : '');
     context.font=`700 ${14*ratio}px system-ui, sans-serif`;
     const badgeWidth=context.measureText(label).width+16*ratio;
     const badgeY=offsetY+video.videoHeight*fit-60*ratio;
@@ -371,7 +371,7 @@ function App() {
     clockThrottle.current=0;pixelTrail.current?.reset();
     committedEvents.current=[];eventArrivals.current=new Map();setLiveAnnotations([]);setLiveEvents([]);setMediaTime(0);setReviewRequest(null);setJobId(null);
     setJob({transport:'frames',state:'ready',mode});
-    const client=new FrameStreamClient({url:frameSocketUrl(API_BASE),camera,mode,source:cameraStream ? 'camera' : 'file',maxInFlight:2,ballObservations:t=>pixelTrail.current?.observations(t) || [],
+    const client=new FrameStreamClient({url:frameSocketUrl(API_BASE),camera,mode,source:cameraStream ? 'camera' : 'file',maxInFlight:1,latestOnly:true,ballObservations:t=>pixelTrail.current?.observations(t) || [],
       onStatus:status=>{if(!active)return;if(status.state==='error')setError(status.message);
         if(status.id)setJobId(status.id);
         setJob(previous=>({...previous,transport:'frames',connection:status.state}));
@@ -570,7 +570,7 @@ function App() {
                 <VideoWithOverlay
                   source={previewUrl}
                   mediaRef={mainVideoRef}
-                  pixelTrailRef={useFrameStream ? pixelTrail : undefined}
+                  pixelTrailRef={undefined}
                   analysisPending={!!file && offlineAnalysis && job?.state!=='completed' && job?.state!=='failed'}
                   annotations={useFrameStream ? liveAnnotations : job?.state==='completed' ? result?.annotations || [] : []}
                   lineCalls={useFrameStream || job?.state==='completed' ? videoLandingCalls : []}
@@ -607,7 +607,7 @@ function App() {
               </label>
             )}
             {useFrameStream && job?.analysis_fps>0 && <div className="progress-label"><span>AI {job.analysis_fps.toFixed(1)} / {job.source_fps || 0} FPS · {Math.round(job.latency_ms || 0)} ms</span><span>{job.client_skipped_frames || 0} frame không gửi{job.coverage_limited ? ' · độ phủ hạn chế' : ''}</span></div>}
-            {useFrameStream && job?.ball_diagnostics && <p className="near-court-status">Bóng: {job.ball_diagnostics.measured_frames}/{job.ball_diagnostics.received_frames} frame bám được · YOLO có ứng viên: {job.ball_diagnostics.candidate_frames} · Chưa thấy sân: {job.ball_diagnostics.court_rejected_frames}</p>}
+            {useFrameStream && job?.ball_diagnostics && <p className="near-court-status">Bóng: {job.ball_diagnostics.measured_frames}/{job.ball_diagnostics.received_frames} frame bám được · YOLO có ứng viên: {job.ball_diagnostics.candidate_frames} · Chưa thấy sân: {job.ball_diagnostics.court_rejected_frames} · ROI: {job.ball_diagnostics.roi_passes || 0} · Quét toàn cảnh: {job.ball_diagnostics.global_passes || 0} · Tìm lại: {job.ball_diagnostics.search_passes || 0}{job.ball_diagnostics.static_camera_hold ? ' · Sân ổn định' : ''}</p>}
             {file && job?.transport==='batch' && <div className="progress-area">
               <div className="progress-label"><span>{job.stage || 'Đang chuẩn bị phân tích'}</span><b>{job.progress || 0}%</b></div>
               <div className="progress-track" role="progressbar" aria-label="Tiến độ phân tích video" aria-valuemin={0} aria-valuemax={100} aria-valuenow={job.progress || 0}><span style={{width:`${job.progress || 0}%`}} /></div>

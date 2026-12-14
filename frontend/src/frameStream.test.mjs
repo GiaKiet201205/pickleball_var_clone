@@ -83,3 +83,17 @@ test('out-of-order JPEG encoders cannot build a stale frame backlog',async()=>{
  resolvers[0](new Uint8Array([1]).buffer);assert.equal(await first,false);
  assert.equal(socket.sent.length,2);assert.equal(client.skipped,1);
 });
+
+
+test('latest-only mailbox replaces old frames while inference is busy',async()=>{
+ const {client,socket,video}=setup({latestOnly:true});
+ video.currentTime=1;await client.submit(video,{mediaTime:1});
+ video.currentTime=1.03;await client.submit(video,{mediaTime:1.03});
+ video.currentTime=1.06;await client.submit(video,{mediaTime:1.06});
+ assert.equal(socket.sent.length,2);assert.equal(client.pending.size,1);assert.equal(client.skipped,1);
+ socket.message({type:'frame_result',sequence:1,epoch:0});
+ const data=socket.sent.at(-1),n=new DataView(data).getUint32(0,true),h=JSON.parse(new TextDecoder().decode(new Uint8Array(data,4,n)));
+ assert.equal(h.time,1.06);assert.equal(client.pending.size,1);assert.equal(client.queued,null);
+ video.currentTime=1.09;await client.submit(video,{mediaTime:1.09});client.seek();
+ socket.message({type:'frame_result',sequence:2,epoch:0});assert.equal(socket.sent.length,3);
+});

@@ -191,6 +191,49 @@ class BallDetector:
         self.live_ball_path='full_frame'
         return self(frame)
 
+    def scheduled_live_frame(self,frame,engine,global_due=False,corners=None,roi_imgsz=512,frame_gap=1):
+        """Exactly one YOLO call per received frame. No crop-to-full fallback."""
+        import numpy as np
+        h,w=frame.shape[:2]
+        if global_due:
+            self.live_ball_path='full_frame'
+            points=self._predict(frame,self.imgsz)
+            self._frame_sizes=list(getattr(self,'_last_sizes',[]))
+            return self._filter_static(frame,points)
+        prediction=engine.predict_roi(min_radius=160.,max_radius=256.)
+        roi=None
+        if prediction is not None:
+            cx,cy,r=prediction
+            track=next((tr for tr in engine.tracker.tracks if tr.id==engine.main_id and not tr.dead),None)
+            if track is not None:
+                cx+=float(track.kf.s[2])*max(0.,frame_gap-1)
+                cy+=float(track.kf.s[3])*max(0.,frame_gap-1)
+            side=max(1,min(512,w,h,round(2*r+24*max(0,frame_gap-1))))
+            x=max(0,min(w-side,round(cx-side/2)));y=max(0,min(h-side,round(cy-side/2)))
+            roi=(x,y,x+side,y+side)
+        if roi is None:
+            # Scan overlapping original-resolution windows across court + apron,
+            # including the far baseline and the outside lines for OUT balls.
+            if corners is not None:
+                p=np.asarray(corners,float);lo=p.min(axis=0);hi=p.max(axis=0)
+                pad=np.maximum([96,120],(hi-lo)*.18)
+                lo=np.maximum([0,0],lo-pad);hi=np.minimum([w,h],hi+pad)
+            else:lo=np.array([0,0]);hi=np.array([w,h])
+            side=max(1,min(512,w,h))
+            def starts(a,b,n):
+                start=max(0,min(n-side,int(a)));end=max(start,min(n-side,int(b)-side))
+                return np.linspace(start,end,max(1,int(np.ceil((end-start)/max(1,side*.70)))+1)).round().astype(int)
+            xs=starts(lo[0],hi[0],w);ys=starts(lo[1],hi[1],h)
+            tiles=[(int(x),int(y)) for y in ys for x in xs]
+            step=getattr(self,'_live_scan_step',0);self._live_scan_step=step+1
+            x,y=tiles[step%len(tiles)];roi=(x,y,x+side,y+side)
+            self.live_ball_path='search_tile'
+        else:self.live_ball_path='measured_crop'
+        x,y,x2,y2=roi
+        points=[(float(px+x),float(py+y),c) for px,py,c in self._predict(frame[y:y2,x:x2],roi_imgsz)]
+        self._frame_sizes=[(px+x,py+y,r) for px,py,r in getattr(self,'_last_sizes',[])]
+        return self._filter_static(frame,points)
+
     def realtime_frame(self, frame, tracker, force_full=False):
         """Bound live search to at most two model calls; keep original pixel coordinates."""
         import numpy as np

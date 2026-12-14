@@ -325,11 +325,17 @@ class LiveEventSummary:
         window = max(round(6*fps), round(3*fps)+2*guard)
         return guard, window
 
-    def update(self, raw, players, frame, fps, court, view, cfg, labels, tracked_frames, near_projections=None,analysis_spans=None,mode="doubles",frame_times=None,visual_samples=None,motion_samples=None):
+    def update(self, raw, players, frame, fps, court, view, cfg, labels, tracked_frames, near_projections=None,analysis_spans=None,mode="doubles",frame_times=None,visual_samples=None,motion_samples=None,engine_candidates=None):
         tracker = cfg['analyze']['tracker']
         ball = finalize_track(raw, tracker['max_interp'], tracker['min_seg_len'])
         events = restrict_events_to_scenes(compute_events(ball, players, court, fps, view, cfg),analysis_spans)
         if frame_times is not None:events=timestamp_stream_events(events,ball,frame_times,fps)
+        candidates=[]
+        if engine_candidates is not None:
+            # A kink is a candidate, not proof of contact. Run the same
+            # racket/occlusion/shadow and measured-flight checks as before.
+            candidates=restrict_events_to_scenes(engine_candidates,analysis_spans)
+            events=sorted(events+candidates,key=lambda e:e['frame_exact'])
         if visual_samples is not None:
             from pickvar.ground_contact import verify_ground_contacts,shadow_landings
             events=verify_ground_contacts(None,events,ball,players,fps,view,visual_samples)
@@ -368,7 +374,11 @@ class LiveEventSummary:
                 and event['frame_exact']>cutoff and not any(same_floor_contact(event,old,fps) for old in previous_floors)):
                 continue
             public = dict(event)
-            public["event_status"]="settled" if event["frame_exact"]<=cutoff else "provisional"
+            # The v2 engine confirms after enough later measurements. Settle
+            # early only when independent ground-contact checks also pass.
+            engine_confirmed=engine_candidates is not None and event.get("ground_contact") in ("confirmed","estimated") and any(e.get("engine_status")=="confirmed" and e.get("type")=="bounce" and same_floor_contact(event,e,fps) for e in candidates)
+            settled=event["frame_exact"]<=cutoff or engine_confirmed
+            public["event_status"]="settled" if settled else "provisional"
             if event.get('scene_id')!=self.scene_id:
                 self.closed_at=None;self.scene_id=event.get('scene_id')
             if event['type'] == 'hit':
@@ -382,19 +392,19 @@ class LiveEventSummary:
                 self.closed_at=event['frame_exact']
             duplicate_floor=event['type']=='bounce' and any(same_floor_contact(event,old,fps) for old in self.near_history)
             if event['type']=='bounce' and event.get('ground_contact') in ('confirmed','estimated') and public.get('verdict') and not duplicate_floor:
-                if event['frame_exact'] <= cutoff:
+                if settled:
                     self.near_history.append(public)
                     if event['verdict']=='OUT':self.closed_at=event['frame_exact']
                 else:tail_calls.append(public)
-            if event['frame_exact']>cutoff and (event['type']=='hit' or event['type']=='bounce' and public.get('verdict')):
+            if not settled and not duplicate_floor and (event['type']=='hit' or event['type']=='bounce' and public.get('verdict') and event.get('ground_contact') in ('confirmed','estimated')):
                 public['needs_review']=True;self.provisional_events.append(public)
-            if event['frame_exact'] <= cutoff:
+            if settled:
                 if event['type']=='hit' or (event['type']=='bounce' and public.get('verdict') and not duplicate_floor):
                     self.event_log.append(public)
                 if event['type'] == 'hit' and public['player_label']:
                     self.hits[public['player_label']] += 1
                     self.history.append(public)
-                elif event['type'] == 'bounce' and event.get('ground_contact') in ('confirmed','estimated'):
+                elif event['type'] == 'bounce' and not duplicate_floor and event.get('ground_contact') in ('confirmed','estimated'):
                     self.bounces += 1
             elif event['type'] == 'hit' and public['player_label']:
                 tail_hits.append(public)
@@ -983,7 +993,7 @@ async def live_frames(websocket: WebSocket):
         # Physical camera sessions retain the configured live scope.
         # Fast live profile only. The offline V8.2 job keeps its original sizes.
         acfg=cfg['analyze']
-        acfg.update(side_court_scope='full',stream_realtime=bool(acfg.get('live_fast_search',False)),stream_ball_without_court=True,
+        acfg.update(side_court_scope='full',stream_multi_ball=bool(acfg.get('live_multi_ball',True)),stream_realtime=bool(acfg.get('live_fast_search',False)),stream_ball_without_court=True,ball_conf=float(acfg.get('live_ball_conf',.05)),
                     ball_imgsz=int(acfg.get('live_ball_imgsz',1536)),
                     ball_tile_imgsz=int(acfg.get('live_ball_tile_imgsz',960)),
                     pose_imgsz=int(acfg.get('live_pose_imgsz',960)),
