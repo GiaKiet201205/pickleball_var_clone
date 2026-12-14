@@ -35,3 +35,31 @@ test('late event delivery and backward seeking keep touch cards on source time',
  assert.deepEqual(counts(.5),[0,0]);assert.deepEqual(counts(1.2),[1,0]);assert.deepEqual(counts(2.3),[1,2]);
  assert.deepEqual(counts(1.2),[1,0]);
 });
+
+
+test('buffered uploads start only after ten settled seconds and resume without dropping frames',()=>{
+ const v=new Video(),c=new LivePlayback(v,()=>{},{initialBuffer:10,resumeBuffer:1});
+ c.requestPlay();c.update(9.9,true);
+ assert.equal(v.paused,true);
+ c.update(10,true);assert.equal(v.paused,false);
+ v.currentTime=10;c.tick();assert.equal(v.paused,true);
+ c.update(10.5,true);assert.equal(v.paused,true);
+ c.update(11,true);assert.equal(v.paused,false);
+ v.currentTime=11.5;c.tick();assert.ok(v.currentTime<=11);assert.equal(v.paused,true);
+ c.update(20,true);assert.equal(v.paused,false);
+ c.destroy();
+});
+
+test('a short video can start after final analysis even if ten seconds are unavailable',()=>{
+ const v=new Video(),c=new LivePlayback(v,()=>{},{initialBuffer:10,resumeBuffer:1});
+ c.requestPlay();c.update(3,true);assert.equal(v.paused,true);
+ c.update(4,false);assert.equal(v.paused,false);c.destroy();
+});
+
+test('manual play cannot bypass initial buffering and a manual pause is preserved',()=>{
+ const v=new Video(),c=new LivePlayback(v,()=>{},{initialBuffer:10,resumeBuffer:1});
+ c.update(5,true);v.play();assert.equal(v.paused,true);
+ c.update(10,true);assert.equal(v.paused,false);
+ v.pause();c.update(30,true);assert.equal(v.paused,true);
+ c.destroy();
+});

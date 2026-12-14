@@ -409,7 +409,7 @@ class LiveEventSummary:
 
 
 def _run_analysis(
-    job_id: str, video_path: Path, camera: str, original_name: str, mode: str
+    job_id: str, video_path: Path, camera: str, original_name: str, mode: str, buffered: bool=False
 ) -> None:
     try:
         _check_job_cancelled(job_id)
@@ -426,9 +426,14 @@ def _run_analysis(
                 track_backfill_experimental=True,near_paint_experimental=True,
                 near_paint_hybrid_experimental=True,contact_proxy_experimental=True,
                 full_court_geometry_experimental=True,batch_use_pose=True)
-        print(f"[VAR] start: binary_upload={binary_upload} camera={camera}",flush=True)
+        if buffered:
+            cfg['analyze']['side_court_scope']='full'
+            # Avoid whole-video background prepasses before first frame.
+            cfg['analyze']['ball_background_filter']=False
+            cfg['analyze'].setdefault('player',{})['background_recovery']=False
+        print(f"[VAR] start: binary_upload={binary_upload} buffered={buffered} camera={camera}",flush=True)
         _update_job(job_id, state="processing", stage="Đang phân tích video", progress=5,
-                    binary_upload=binary_upload,live_summary={"total_hits": 0, "total_bounces": 0, "players": []})
+                    binary_upload=binary_upload,buffered=buffered,ready_through=0.,live_summary={"total_hits": 0, "total_bounces": 0, "players": []})
         raw = deque()
         recent_frames = deque()
         near_projections = {}
@@ -449,9 +454,9 @@ def _run_analysis(
             progress = 5 + int(90 * frame / total) if total else 5
             _update_job(
                 job_id,
-                stage="Đang nhận diện sân và bóng (toàn bộ video)",
+                stage="Live VAR · xử lý tuần tự từng khung" if buffered else "Đang nhận diện sân và bóng (toàn bộ video)",
                 progress=min(progress, 95),
-                processed_frames=frame,
+                processed_frames=frame+1 if buffered else frame,
                 total_frames=total,
             )
 
@@ -555,11 +560,11 @@ def _run_analysis(
                 "near_court_status": video_meta.get("near_court_status"),
                 'effective_camera':video_meta.get('effective_camera',camera),
                 'camera_selection':video_meta.get('camera_selection'),
-                "processed_frames": frame,
-                "processed_seconds": round(frame / fps, 2),
+                "processed_frames": frame+1 if buffered else frame,
+                "processed_seconds": annotation["time"],
                 "live_frame": {"frame": frame, "time": round(frame / fps, 3)},
             }
-            if binary_upload:
+            if binary_upload and not buffered:
                 # Do not emit provisional legacy line calls while the offline
                 # V8.2 + measured-paint stages are still running.
                 changes['ready_through']=annotation['time']
@@ -578,8 +583,10 @@ def _run_analysis(
                     'total_bounces': bounces, 'players': summary_players,
                 }
                 changes['live_events'] = hit_events
-                changes['live_line_calls'] = live_counts.line_calls
-                changes['_events'] = list(live_counts.event_log)
+                # Buffered playback publishes only settled estimates; V8.2
+                # still runs at EOF and replaces them with final results.
+                changes['live_line_calls'] = [] if buffered else live_counts.line_calls
+                changes['_events'] = [e for e in live_counts.event_log if e.get('type')=='bounce' and e.get('verdict') in ('IN','OUT')] if buffered else list(live_counts.event_log)
                 guard,_=live_counts.limits(fps,cfg)
                 ready_frame=max(0,frame-guard)
                 ready_annotation=annotations[min(ready_frame,len(annotations)-1)]
@@ -693,6 +700,9 @@ def _run_analysis(
             state="completed",
             stage="Hoàn tất phân tích",
             progress=100,
+            processed_frames=result["meta"]["n_frames_processed"],
+            processed_seconds=round(duration,2),
+            ready_through=round(duration,3),
             result={
                 "video_name": original_name,
                 "camera": result['meta'].get('cam',camera if camera!='auto' else 'side'),
@@ -763,6 +773,7 @@ async def upload_video(
     video: UploadFile = File(...),
     client_id: str | None = None,
     client_sequence: int = 0,
+    buffered: bool = False,
 ) -> dict:
     cfg = load_config()
     if camera not in ('side', 'auto'):
@@ -817,7 +828,10 @@ async def upload_video(
             "queued_at":time.time(),"_cancel_event":threading.Event(),"_video_path":video_path,
         }
         if stale:_cancel_job_locked(_jobs[job_id])
-    background_tasks.add_task(_dispatch_uploaded_analysis, job_id, video_path, camera, original_name, mode)
+    if buffered:
+        background_tasks.add_task(_dispatch_uploaded_analysis, job_id, video_path, camera, original_name, mode, True)
+    else:
+        background_tasks.add_task(_dispatch_uploaded_analysis, job_id, video_path, camera, original_name, mode)
     return {"id": job_id, "state": "cancelled" if stale else "queued"}
 
 
@@ -964,7 +978,12 @@ async def live_frames(websocket: WebSocket):
             await websocket.close(code=1008);return
         def labels(people,shape,mode,previous,active):
             return _assign_player_labels(_player_tracks({'players':people}),False,shape[0],mode,shape[1],active_ids=active,previous_labels=previous)
-        session=FrameStreamAnalyzer(load_config(),camera,mode,LiveEventSummary,labels)
+        cfg=load_config()
+        # Uploaded match videos keep the full-court scope of offline review.
+        # Physical camera sessions retain the configured live scope.
+        if init.get('source')=='file':
+            cfg['analyze']['side_court_scope']='full'
+        session=FrameStreamAnalyzer(cfg,camera,mode,LiveEventSummary,labels)
         await websocket.send_json(dict(type='ready',transport='frames',id=uuid.uuid4().hex))
         while True:
             message=await websocket.receive()

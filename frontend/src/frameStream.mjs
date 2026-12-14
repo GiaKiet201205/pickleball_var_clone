@@ -21,8 +21,8 @@ export function mergeStreamEvents(committed,delta,preview) {
   return {committed:stable,events};
 }
 export class FrameStreamClient {
-  constructor({url,camera,mode,onResult=()=>{},onStatus=()=>{},socketFactory=u=>new WebSocket(u),encode=null,ballObservations=()=>[],maxInFlight=1,now=()=>performance.now()}) {
-    Object.assign(this,{url,camera,mode,onResult,onStatus,socketFactory,now,ballObservations});
+  constructor({url,camera,mode,source='camera',onResult=()=>{},onStatus=()=>{},socketFactory=u=>new WebSocket(u),encode=null,ballObservations=()=>[],maxInFlight=1,now=()=>performance.now()}) {
+    Object.assign(this,{url,camera,mode,source,onResult,onStatus,socketFactory,now,ballObservations});
     this.socket=null;this.ready=false;this.busy=false;this.closed=false;this.epoch=0;this.sequence=0;this.lastTime=-1;
     this.maxInFlight=Math.max(1,Math.min(2,maxInFlight));this.pending=new Map();this.encoding=0;
     this.skipped=0;this.previousTime=null;this.intervals=[];
@@ -37,7 +37,7 @@ export class FrameStreamClient {
     if(this.closed || this.socket)return;
     this.onStatus({state:'connecting'});
     const socket=this.socketFactory(this.url);this.socket=socket;
-    socket.onopen=()=>socket.send(JSON.stringify({type:'start',camera:this.camera,mode:this.mode}));
+    socket.onopen=()=>socket.send(JSON.stringify({type:'start',camera:this.camera,mode:this.mode,source:this.source}));
     socket.onmessage=event=>{
       if(this.closed)return;
       let message;try{message=JSON.parse(event.data);}catch{return;}
