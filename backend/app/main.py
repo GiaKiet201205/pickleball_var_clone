@@ -692,8 +692,15 @@ def _run_analysis(
             landing_estimates=public_landing_estimates(result["events"],geometry)
             contact_markers=public_contact_markers(result["events"],geometry)
             if buffered:
-                landing_estimates=[e for e in landing_estimates if e.get('result_kind')=='single_camera_estimate'
-                    and e.get('ground_contact') in ('confirmed','estimated') and not e.get('occluded')]
+                from pickvar.buffered_landings import reconcile_buffered_landings
+                # Completion is not a reset of previously settled observations.
+                # V8.2 can add or explicitly correct a matched call, but absence
+                # from its more selective list does not erase a valid call.
+                frame_times={a['frame']:a['time'] for a in annotations}
+                landing_estimates,landing_audit=reconcile_buffered_landings(
+                    live_counts.event_log,landing_estimates,result['meta']['fps'],frame_times)
+                result['meta']['landing_reconciliation']=landing_audit
+                print("[VAR] buffered landing reconciliation:",landing_audit,flush=True)
                 result['meta']['verified_buffered_calls']=True
                 result['meta']['contact_bounds_policy']='measured_paint_only'
                 trajectory_exits=[]
@@ -749,7 +756,10 @@ def _run_analysis(
         # Publish cleaned ball coordinates on the original per-frame time grid.
         final_ball = {point['f']: point for point in result.get('display_ball',result['ball'])}
         call_frames={}
-        for event in events:
+        # Replay annotations and the public landing list use the same calls.
+        # The legacy event list has intentionally had its verdicts stripped.
+        display_events=landing_estimates if binary_upload else events
+        for event in display_events:
             if event['type']=='bounce' and event.get('ground_contact') in ('confirmed','estimated') and event.get('verdict'):
                 anchor=round(event.get('ground_frame',event['frame']))
                 display={'verdict':event['verdict'],'estimated':bool(event.get('needs_review')) or event.get('line_call_confidence')=='estimated','ground_confirmed':event.get('ground_contact')=='confirmed','ground_estimated':event.get('ground_contact')=='estimated' or bool(event.get('fault')),
