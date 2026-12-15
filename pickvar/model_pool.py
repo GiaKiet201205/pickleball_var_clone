@@ -43,6 +43,10 @@ def shared_models():
 
 
 def load_yolo(path):
+    from .aicheckvar import BundledModel, FILES, ROOT
+    for kind in ('ball', 'pose'):
+        if Path(path).resolve() == ROOT / FILES[kind]:
+            return BundledModel(kind)
     from ultralytics import YOLO
     if not getattr(_local,'shared',False):return YOLO(str(path))
     p=Path(path).resolve()
@@ -72,17 +76,16 @@ def warm_live_models(cfg,lane=None):
            (a.get('side_ball_model','models/ball_side_primary.pt'),a['ball_imgsz']),
            (a['player'].get('person_model','yolo11m.pt'),a['player'].get('person_imgsz',960)),
            (a['player'].get('top_player_model','models/player_top_best.pt'),a['player'].get('top_imgsz',640)),
-           (a['pose_model'],a['pose_imgsz']),(a['paddle_model'],a['paddle_imgsz'])]
+           (a['pose_model'],a['pose_imgsz'])]
     if lane=='ball':specs=specs[:2]
     elif lane=='scene':specs=specs[2:]
     with shared_models():
         for path,size in specs:
             path=resolve(path)
-            if not path.is_file():continue
+            if not path.is_file() or path.suffix in ('.onnx', '.gz'):continue
             model=load_yolo(path)
             sizes={size,640} if path.name==Path(a['player'].get('person_model','yolo11m.pt')).name else {size}
             if path.name in (Path(a['ball_model']).name,Path(a.get('side_ball_model','models/ball_side_primary.pt')).name):sizes.update({512,int(a.get('live_ball_imgsz',1280))})
-            if path.name==Path(a['paddle_model']).name:sizes.add(640)
             for sample_size in sizes:
                 for shape in ((1920,1080,3),(1080,1920,3),(640,640,3)):
                     model.predict(np.zeros(shape,np.uint8),imgsz=sample_size,device=device,half=True,verbose=False)

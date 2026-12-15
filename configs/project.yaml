@@ -68,6 +68,13 @@ analyze:
   automatic_near_court: true # Side: đọc vạch sân, chỉ xét bóng chạm đất ở nửa sân gần camera
   device: ""                # tự chọn GPU nếu CUDA dùng được; "cpu" để ép CPU
   cpu_threads: 4            # tránh quá nhiều luồng CPU tranh tài nguyên
+  aicheckvar:
+    still_objects: true # Loại logo/vật tĩnh lặp lại nhiều lần
+    fallback: true   # Dùng ONNX nếu thiếu trọng số .pt mặc định
+    court: true      # Chỉ khi mất sân và vạch sơn xác nhận
+    ball: true       # Chỉ khi mất bóng gần quỹ đạo đang theo dõi
+    pose: true       # Bổ sung người thiếu, giữ tracker chính
+    live_ball: false # Bật riêng nếu CPU đủ nhanh cho WebSocket
   side_ball_model: models/ball_side_primary.pt
   prefer_side_ball_model: false # chỉ bật nếu đã kiểm chứng model Side tốt hơn
   ball_model: models/ball_candidate_v2.pt

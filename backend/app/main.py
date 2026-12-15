@@ -20,6 +20,7 @@ import asyncio
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from .aicheckvar import router as aicheckvar_router
 from pickvar.cancellation import AnalysisCancelled
 from pickvar.config import load_config
 from pickvar.court import COURT_L, COURT_W, NET_Y, CourtHomography
@@ -32,6 +33,7 @@ from pickvar.primary_view import restrict_events_to_scenes
 from pickvar.automatic_calls import estimate_floor_contacts,consolidate_floor_contacts,same_floor_contact,fitted_side_landings
 
 app = FastAPI(title="Pickleball Match Analyzer", version="1.0.0")
+app.include_router(aicheckvar_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],

@@ -105,16 +105,15 @@ class NearCourtTests(unittest.TestCase):
     def test_pipeline_automatically_estimates_sharp_floor_impulse_without_manual_confirmation(self):
         from pickvar.pipeline import analyze_camera
         cfg=load_config();cfg['analyze']['write_preview']=False;cfg['analyze']['reuse_identical_frames']=False
+        cfg['analyze']['side_court_stabilize'] = False  # Test a single fixed projection from frame zero.
         frame=self.painted((100,110,105));xy=self.homography().court_to_image([[3,2]])[0]
         detector=MagicMock(side_effect=[[(float(xy[0]),float(xy[1]-10*abs(f-15.3)),.95)] for f in range(32)])
         detector.note='synthetic measured ball'
         detector.recover.return_value=[]
-        paddle=MagicMock(return_value=[]);paddle.recover.return_value=[];paddle.status={'ready':False,'note':'test'}
         cap=MagicMock();cap.read.return_value=(True,frame);cap.get.side_effect=[1000*f/30 for f in range(32)]
         with patch('pickvar.pipeline.video_info',return_value={'fps':30,'n_frames':32,'width':800,'height':450}), \
              patch('pickvar.pipeline.cv2.VideoCapture',return_value=cap), \
-             patch('pickvar.pipeline.BallDetector',return_value=detector), \
-             patch('pickvar.pipeline.PaddleDetector',return_value=paddle):
+             patch('pickvar.pipeline.BallDetector',return_value=detector):
             result=analyze_camera('/tmp/nonexistent_near_court_test.webm','side',cfg,use_pose=False)
         self.assertFalse(result['meta']['calibrated'])
         self.assertTrue(result['meta']['near_court_status']['ready'])
@@ -128,10 +127,10 @@ class NearCourtTests(unittest.TestCase):
     def test_diagnostic_window_keeps_source_frame_numbers_and_counts_only_window_frames(self):
         from pickvar.pipeline import analyze_camera
         cfg=load_config();cfg['analyze']['write_preview']=False;cfg['analyze']['reuse_identical_frames']=False;frame=self.painted((100,110,105))
+        cfg['analyze']['tracker']['acquire_confirm'] = 0  # Isolate frame numbering from motion acquisition.
         detector=MagicMock(return_value=[(400.,250.,.95)]);detector.note='window';detector.recover.return_value=[]
-        paddle=MagicMock(return_value=[]);paddle.recover.return_value=[];paddle.status={}
         cap=MagicMock();cap.read.return_value=(True,frame);cap.get.side_effect=[1000*f/30 for f in range(30,38)]
-        with patch('pickvar.pipeline.video_info',return_value={'fps':30,'n_frames':60,'width':800,'height':450}),patch('pickvar.pipeline.cv2.VideoCapture',return_value=cap),patch('pickvar.pipeline.BallDetector',return_value=detector),patch('pickvar.pipeline.PaddleDetector',return_value=paddle):
+        with patch('pickvar.pipeline.video_info',return_value={'fps':30,'n_frames':60,'width':800,'height':450}),patch('pickvar.pipeline.cv2.VideoCapture',return_value=cap),patch('pickvar.pipeline.BallDetector',return_value=detector):
             r=analyze_camera('/tmp/nonexistent_window.mp4','side',cfg,use_pose=False,start_frame=30,max_frames=8)
         self.assertEqual(r['meta']['first_frame'],30);self.assertEqual(r['meta']['n_frames_processed'],8)
         self.assertEqual([p['f'] for p in r['ball']],list(range(30,38)))
