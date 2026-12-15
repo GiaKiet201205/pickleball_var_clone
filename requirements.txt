@@ -8,3 +8,4 @@ tqdm>=4.66
 pandas>=2.0
 matplotlib>=3.7
 streamlit>=1.35
+onnxruntime>=1.18.1

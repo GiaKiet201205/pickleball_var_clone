@@ -227,6 +227,11 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     near = NearCourtTracker(fps,H,view,full_court=(view!='side' or acfg.get('side_court_scope','near')=='full'),stabilize=acfg.get('side_court_stabilize',False),background_hold=acfg.get('court_background_hold',False),paint_refine=acfg.get('buffered_court_refine',False)) if acfg.get('automatic_near_court',True) else None
     if near is not None and near.stabilize and primary is not None:
         near.interval=primary.interval
+    aux = acfg.get('aicheckvar', {}) if view == 'side' else {}
+    if primary is not None:
+        primary.aux_court = aux.get('court', False)
+    if pose is not None:
+        pose.aux_pose = aux.get('pose', False)
     last_full_court=-10**9
     last_person_recovery=-10**9
     gap_recovery=None
@@ -281,7 +286,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
             if primary is not None and primary.changed:
                 if gap_recovery is not None:gap_recovery.reset()
                 tracker.kf=None;tracker.last_measurement=None;tracker.missed=0;tracker._static.clear();tracker._pending=[];tracker._pending_frame=None
-                detector.background=None;detector._static_regions=[]
+                detector.background=None;detector._static_regions=[];detector.still=None
                 if hasattr(detector,'side_recovery'):detector.side_recovery.previous=None
                 if identity:identity.reset_motion()
                 if frame_cache is not None:frame_cache.previous=None
@@ -321,7 +326,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                     tracker._static.clear();tracker._pending=[];tracker._pending_frame=None
                     if near is not None:near.reset_geometry()
                     if frame_cache is not None:frame_cache.previous=None
-                    detector.background=None;detector._static_regions=[]
+                    detector.background=None;detector._static_regions=[];detector.still=None
                     if acfg.get("ball_side_recovery",False) and hasattr(detector,"side_recovery"):detector.side_recovery.previous=None
                     if identity:identity.reset_motion()
                     if pose:
@@ -401,6 +406,14 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 if not fast_buffer and (acfg.get('ball_local_recovery', True) or acfg.get('ball_model_roi_recovery',False)):
                     extra=detector.recover(frame, tracker, dets)
                     observations["local_recovery_frames"]+=int(bool(extra));dets.extend(extra)
+                if (not dets and aux.get('ball') and tracker.kf is not None
+                        and tracker.missed <= 2 and tracker.last_measurement is not None):
+                    x, y, vx, vy = tracker.kf.s
+                    if vy > 0 or tracker.missed:
+                        observations['aux_ball_attempts'] += 1
+                        gate = min(tracker.gate_px, 24 + 1.5 * abs(vy) + 10 * tracker.missed)
+                        dets = detector.rescue_missing(frame, (x+vx, y+vy, gate), last_persons)
+                        observations['aux_ball_candidates'] += int(bool(dets))
                 cached_dets=list(dets)
             timing['ball'] += time.perf_counter()-tick
             if use_v2:

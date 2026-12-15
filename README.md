@@ -1,6 +1,10 @@
 # Pickleball VAR — Court & Bounce (Side only)
 Bản clone tập trung vào **nhận diện sân từ video và điểm bóng chạm mặt sân**. Không phát hiện vợt, suy luận người đánh hoặc tính điểm cú đánh/trận đấu. Nhận diện người được giữ để hỗ trợ lọc che khuất và điểm nảy giả.
 
+## Tích hợp AICheckVAR
+
+Xem [cách chạy, kiểm tra model và cấu hình dự phòng](docs/AICHECKVAR.md). Bản web có sẵn model ONNX cho sân, bóng và người. File .pt mặc định trên máy vẫn được ưu tiên.
+
 ## Chạy MVP từ video
 ```bash
 python -m pip install -r requirements.txt

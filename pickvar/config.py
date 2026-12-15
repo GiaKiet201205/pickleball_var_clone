@@ -9,7 +9,11 @@ ROOT = Path(__file__).resolve().parents[1]
 def load_config(path: str | Path | None = None) -> dict:
     path = Path(path) if path else ROOT / "configs" / "project.yaml"
     with open(path, encoding="utf-8") as f:
-        return yaml.safe_load(f)
+        cfg = yaml.safe_load(f)
+    if cfg.get('analyze', {}).get('aicheckvar', {}).get('fallback'):
+        from .aicheckvar import select_weights
+        select_weights(cfg)
+    return cfg
 
 
 def path_of(cfg: dict, key: str) -> Path:

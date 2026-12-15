@@ -15,12 +15,28 @@ def _use_half(device) -> bool:
         return False
 
 
+def _classes(model, role, default):
+    names = getattr(model, 'names', None)
+    if isinstance(names, (tuple, list)):
+        names = dict(enumerate(names))
+    if not isinstance(names, dict) or len(names) <= 1:
+        return default
+    aliases = {'ball': {'ball', 'pickleball', 'sports ball', 'pickleball ball'},
+               'person': {'person', 'player', 'pickleball player'}}
+    ids = [int(i) for i, name in names.items()
+           if str(name).lower().strip().replace('_', ' ').replace('-', ' ') in aliases[role]]
+    if not ids:
+        raise ValueError(f"Model nhiều lớp thiếu nhãn {role}: {names}")
+    return ids
+
+
 class BallDetector:
     def __init__(self, model_path, imgsz=1280, conf=0.15, device=None, allow_generic=False):
         from .model_pool import load_yolo
         p = Path(model_path)
         if p.is_file():
-            self.model, self.classes = load_yolo(str(p)), None
+            self.model = load_yolo(str(p))
+            self.classes = _classes(self.model, 'ball', None)
             self.note = f"model bóng: {p.name}"
         elif allow_generic:
             self.model, self.classes = load_yolo("yolo11s.pt"), [COCO_SPORTS_BALL]
@@ -67,11 +83,23 @@ class BallDetector:
         finally:
             cap.release()
 
+    def _global_candidates(self, frame):
+        points = self._predict(frame, self.imgsz)
+        if getattr(self, 'use_still_filter', False):
+            if getattr(self, 'still', None) is None:
+                from .aicheckvar import StillObjects
+                self.still = StillObjects()
+            self.still.observe(points)
+            return [p for p in points if not self.still.stationary(*p[:2])]
+        return points
+
     def _filter_static(self, frame, detections):
         import numpy as np
         kept=[]
         background = getattr(self,'background',None)
         for x,y,conf in detections:
+            if getattr(self, 'still', None) is not None and self.still.stationary(x, y):
+                continue
             stationary=False
             if background is not None and background.shape == frame.shape:
                 height,width = frame.shape[:2]
@@ -116,6 +144,17 @@ class BallDetector:
             self._last_sizes.append(((x1+x2)/2,(y1+y2)/2,max(1.,min(x2-x1,y2-y1)/2)))
         return out
 
+    def rescue_missing(self, frame, prediction, players):
+        from .aicheckvar import recover_ball
+        match = recover_ball(frame, prediction, players)
+        if match is None:
+            return []
+        x, y, score, radius = match
+        kept = self._filter_static(frame, [(x, y, score)])
+        if kept:
+            self._frame_sizes = [(x, y, radius)]
+        return kept
+
     def radius_at(self, point):
         sizes=getattr(self,'_frame_sizes',[])
         if not sizes:return None
@@ -123,6 +162,7 @@ class BallDetector:
         return float(closest[2]) if (closest[0]-point[0])**2+(closest[1]-point[1])**2<=9 else None
 
     def configure_ball_search(self, cfg):
+        self.use_still_filter = cfg.get('aicheckvar', {}).get('still_objects', False)
         self.tiles_enabled = bool(cfg.get('ball_tiles', False))
         self.tile_imgsz = int(cfg.get('ball_tile_imgsz', 960))
         self.tile_trigger_conf = float(cfg.get('ball_tile_trigger_conf', .45))
@@ -153,7 +193,7 @@ class BallDetector:
 
     def model_candidates(self, frame):
         """Raw model evidence, before any background or motion heuristic."""
-        full=self._predict(frame,self.imgsz)
+        full=self._global_candidates(frame)
         self._frame_sizes=list(getattr(self,'_last_sizes',[]))
         tiled=[]
         use_tiles=getattr(self,'tiles_enabled',False) and max((p[2] for p in full),default=0.)<getattr(self,'tile_trigger_conf',.45)
@@ -197,7 +237,7 @@ class BallDetector:
         h,w=frame.shape[:2]
         if global_due:
             self.live_ball_path='full_frame'
-            points=self._predict(frame,self.imgsz)
+            points=self._global_candidates(frame)
             self._frame_sizes=list(getattr(self,'_last_sizes',[]))
             return self._filter_static(frame,points)
         prediction=engine.predict_roi(min_radius=160.,max_radius=256.)
@@ -266,7 +306,7 @@ class BallDetector:
                     self.live_ball_path='measured_crop'
                     self.last_detection_stats=dict(full_candidates=0,tile_candidates=0,tiled=False,raw_candidates=len(local),filtered_candidates=len(supported),removed_static=0)
                     return supported
-        full=self._predict(frame,self.imgsz)
+        full=self._global_candidates(frame)
         sizes.extend(self._last_sizes)
         # On weak global frames, spend the remaining one pass searching an
         # overlapping high-detail tile. Include the far side twice as often.
@@ -307,7 +347,7 @@ class BallDetector:
                 if strong and (len(strong)==1 or strong[0][2]-strong[1][2]>=.12):
                     self._frame_sizes=sizes;self.live_ball_path='measured_crop';return strong
         self.live_ball_path='full_frame'
-        full=self._predict(frame,self.imgsz)
+        full=self._global_candidates(frame)
         self._frame_sizes=list(getattr(self,'_last_sizes',[]))
         extra=[]
         # A missed ball can be tiny at the far baseline. Rotate one tile per
@@ -412,7 +452,7 @@ class PoseTracker:
         # The local top checkpoint supplements missed people; it cannot replace
         # the general detector merely because the file exists.
         self.det_model = load_yolo(str(ROOT / person_model))
-        self.det_classes = [0]
+        self.det_classes = _classes(self.det_model, 'person', [0])
         specialist = ROOT / top_player_model
         self.top_specialist = view == 'topdown' and specialist.exists()
         self.specialist_model = load_yolo(str(specialist)) if self.top_specialist else None
@@ -643,6 +683,8 @@ class PoseTracker:
         self.prepare_frame(frame)
         turns = range(4) if self.view == 'topdown' else (0,)
         size = getattr(self, 'person_imgsz', max(self.imgsz, 1280))
+        if self.view == 'side' and getattr(self.det_model, 'kind', None) == 'pose' and getattr(self.pose_model, 'kind', None) == 'pose':
+            return self._nms(self._scene_filter(self._pose_people(frame)))
         people = self._predict_views(self.det_model, frame, size, self.det_classes)
         people = self._nms(self._scene_filter(people))
         target = getattr(self, 'player_count', 4)
@@ -758,6 +800,8 @@ class PoseTracker:
                 return tracked
             self.tracker.tracks,self.tracker.previous_gray,self.tracker.next_id=saved
         self.live_person_path='general_fallback'
+        if getattr(self.det_model, 'kind', None) == getattr(self.pose_model, 'kind', None) == 'pose':
+            return self.track(frame, people)
         extra=self._predict_views(self.det_model,frame,self.person_imgsz,self.det_classes)
         base=self._nms(self._scene_filter(extra))
         people=self._nms(self._scene_filter(base+raw_pose))
@@ -824,6 +868,15 @@ class PoseTracker:
 
     def track(self, frame, detections):
         """Apply identical association and role checks in API and diagnostic replay."""
+        if (getattr(self, 'aux_pose', False) and self.view == 'side'
+                and getattr(self.pose_model, 'kind', None) != 'pose'
+                and len(detections) < self.player_count and self.scene is not None):
+            # Limit retries when players remain outside the image.
+            self._aux_tick = getattr(self, '_aux_tick', -1) + 1
+            if self._aux_tick % 3 == 0:
+                from .aicheckvar import people as pose_candidates
+                extra = self._scene_filter(pose_candidates(frame))
+                detections = self._merge_views(detections, extra)
         people = self.tracker.update(frame, detections)
         kept = self._scene_filter(people)
         for person in people:

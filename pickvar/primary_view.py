@@ -30,7 +30,13 @@ class PrimaryViewGate:
         was=self.accepted;self.changed=False
         if cut or f-self.last_check>=self.interval:
             if cut and self.background is not None:self.background.reset()
-            if detected is _UNSET:detected=detect_court_from_lines(frame)
+            if detected is _UNSET:
+                detected = detect_court_from_lines(frame)
+                if detected is None and getattr(self, 'aux_court', False):
+                    from .court_detection import side_on_net
+                    from .aicheckvar import court
+                    if not side_on_net(frame):
+                        detected = court(frame)
             self.detected=detected;self.last_check=f
             valid=detected is not None and not detected.supports.get('side_on')
             if valid:

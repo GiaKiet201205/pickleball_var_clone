@@ -113,6 +113,11 @@ class FrameStreamAnalyzer:
             self.models[0].side_recovery=SideBallRecovery()
         self.tracker=BallTracker(**acfg['tracker'])
         self.primary=PrimaryViewGate(self.sample_fps,self.view,background_hold=acfg.get('court_background_hold',False)) if self.lane!='ball' and camera=='side' and acfg.get('side_primary_view_only',True) else None
+        aux = acfg.get('aicheckvar', {})
+        if self.primary is not None:
+            self.primary.aux_court = aux.get('court', False)
+        if not self.models_factory and self.lane != 'ball':
+            self.models[1].aux_pose = aux.get('pose', False)
         self.near=NearCourtTracker(self.sample_fps,view=self.view,full_court=camera=='top' or acfg.get('side_court_scope','near')=='full',stabilize=acfg.get('side_court_stabilize',False),background_hold=acfg.get('court_background_hold',False),paint_refine=acfg.get('live_court_refine',False))
 
     def _reset_live_engine(self, reset_schedule=False):
@@ -128,6 +133,8 @@ class FrameStreamAnalyzer:
         self._reset_live_engine(reset_schedule=True)
         self.last_full_ball_t=None;self.last_people_t=None;self.last_people_full_t=None;self.last_summary_t=None
         if self.models:
+            if not self.models_factory:
+                self.models[0].still = None
             self.tracker.kf=None;self.tracker.last_measurement=None;self.tracker._static.clear();self.tracker._pending=[];self.tracker._pending_frame=None
             pose=self.models[1];pose.tracker.tracks.clear();pose.tracker.previous_gray=None
             self.near.reset_geometry()
@@ -199,6 +206,8 @@ class FrameStreamAnalyzer:
         if cut:self._reset_live_engine()
         if cut and self.identity:self.identity.reset_motion()
         if cut and self.models:
+            if not self.models_factory:
+                self.models[0].still = None
             self.tracker.kf=None;self.tracker.last_measurement=None;self.tracker._static.clear();self.tracker._pending=[];self.tracker._pending_frame=None
             self.models[1].tracker.tracks.clear();self.models[1].tracker.previous_gray=None
             self.models[1]._scene_initialized=False;self.models[1].scene=None
@@ -314,6 +323,12 @@ class FrameStreamAnalyzer:
                 if detector.live_ball_path=='full_frame':self.last_full_ball_t=t
             else:dets=detector(frame)
             if packet is None and not multi and not bounded and (acfg.get('ball_local_recovery',True) or acfg.get('ball_model_roi_recovery',False)):dets.extend(detector.recover(frame,self.tracker,dets))
+            if (packet is None and scheduled and not dets and not self.models_factory
+                    and self.camera == 'side' and acfg.get('aicheckvar', {}).get('live_ball')
+                    and main is not None and main.misses <= 2 and engine_gap == 1):
+                roi = self.live_engine.predict_roi()
+                if roi is not None:
+                    dets = detector.rescue_missing(frame, roi, next(reversed(self.people.values()), []))
             self.ball_candidate_count=len(dets);self.ball_candidate_frames+=int(bool(dets))
             if packet is not None:
                 point=dict(packet['point']) if packet['point'] else None

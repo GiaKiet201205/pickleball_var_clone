@@ -143,6 +143,7 @@ class GroundTests(unittest.TestCase):
         from pickvar.pipeline import analyze_camera
         from pickvar.config import load_config
         cfg=load_config();cfg['analyze']['write_preview']=False;cfg['analyze']['reuse_identical_frames']=False
+        cfg['cameras']['top'] = {'view': 'topdown'}
         base,h=overhead_paint();ground=h.court_to_image([[1.8,11]])[0]
         images=[];points=[]
         for f in range(36):
