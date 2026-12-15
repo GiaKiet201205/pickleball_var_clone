@@ -37,6 +37,8 @@ bash share_app.sh
 Script build giao diện, chạy backend riêng ở cổng 8765 và tạo HTTPS URL tạm bằng Cloudflare Quick Tunnel. Nếu chưa có `cloudflared`, script tải binary chính thức về `outputs/share/`. Copy URL `https://…trycloudflare.com` trong terminal gửi cho người khác; họ mở bằng trình duyệt, không cần cài repo hay weights. Video được xử lý trên máy đang chạy script. Giữ máy và terminal mở; Ctrl+C dừng chia sẻ, lần chạy sau có URL mới. Cần môi trường Python của dự án, Node.js/npm, curl và kết nối Internet. Log backend: `outputs/share/backend.log`. Có thể đổi cổng bằng `SHARE_PORT=8766 bash share_app.sh`.
 
 ## Huấn luyện bóng
+Đã có luồng [fine-tune 4 video 1588 trên GPU Google Colab](docs/TRAIN_COLAB_1588.md), dùng [notebook train_colab.ipynb](notebooks/train_colab.ipynb). Gói chuẩn bị: `outputs/colab_1588/colab_1588_bundle.zip`. Bốn video cùng buổi quay đều ở train; cần duyệt nhãn mới trên Colab trước khi train, không tự lấy gợi ý model làm nhãn thật. Máy cá nhân không chạy training trong luồng này.
+
 ```bash
 python scripts/01_extract_frames.py --cam side --stride 6
 python scripts/02_prelabel.py --cam side

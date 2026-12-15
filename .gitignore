@@ -7,6 +7,8 @@ __pycache__/
 *.pyc
 runs/
 outputs/
+# Raw MP4 videos are local training inputs, never source code.
+*.[mM][pP]4
 data/videos/*/*
 data/frames/*/*
 data/prelabels/*/*
