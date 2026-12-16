@@ -141,12 +141,12 @@ function drawCourtMarkings(context,corners,fit,offsetX,offsetY,ratio) {
   for (const [a,b] of marking.segments) {
     context.moveTo(...screen(a));context.lineTo(...screen(b));
   }
-  context.strokeStyle='rgba(25,29,20,.5)';context.lineWidth=3*ratio;context.stroke();
-  context.strokeStyle='rgba(255,225,66,.95)';context.lineWidth=1.7*ratio;context.stroke();
+  context.strokeStyle='rgba(63,219,255,.9)';context.lineWidth=3*ratio;context.stroke();
+  context.strokeStyle='rgba(0,220,255,.95)';context.lineWidth=1.7*ratio;context.stroke();
   for (const point of marking.nodes) {
     context.beginPath();context.arc(...screen(point),2.5*ratio,0,Math.PI*2);
     context.fillStyle='rgba(255,255,255,.95)';context.fill();
-    context.strokeStyle='rgba(90,82,20,.7)';context.lineWidth=.7*ratio;context.stroke();
+    context.strokeStyle='rgba(0,130,160,.7)';context.lineWidth=.7*ratio;context.stroke();
   }
   context.restore();
 }

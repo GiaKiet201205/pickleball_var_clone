@@ -587,7 +587,8 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         events=verify_ground_contacts(video,events,ball,players,fps,view,ground_observations)
         events+=restrict_events_to_scenes(shadow_landings(ball,ground_observations,fps),analysis_spans)
     if view=="side":events+=restrict_events_to_scenes(fitted_side_landings(ball,events,players,fps,motion_observations,
-        small_ball_recovery=fast_buffer and acfg.get('buffered_strict_floor',False)),analysis_spans)
+        small_ball_recovery=fast_buffer and acfg.get('buffered_strict_floor',False),
+        perspective_recovery=fast_buffer and acfg.get('buffered_strict_floor',False)),analysis_spans)
     events=consolidate_floor_contacts(estimate_floor_contacts(events,ball,fps,view,players),ball,fps)
     from .contact_localization import refine_bounce_locations
     events=refine_bounce_locations(events,ball,fps,view)

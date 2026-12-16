@@ -21,7 +21,7 @@ test('court stays solid blue during a hold and contacts display IN or OUT only',
   try {
     const labels=[],strokes=[],dashes=[];
     const ctx={clearRect(){},save(){},restore(){},beginPath(){},closePath(){},stroke(){strokes.push(this.strokeStyle);},
-      setLineDash(values){dashes.push(values);},fillRect(){},moveTo(){},lineTo(){},
+      setLineDash(values){dashes.push(values);},fill(){},fillRect(){},moveTo(){},lineTo(){},
       measureText(text){return {width:text.length*6};},fillText(text){labels.push(text);},arc(){}};
     const canvas={dataset:{},getBoundingClientRect:()=>({width:1280,height:720}),getContext:()=>ctx};
     const video={videoWidth:1280,videoHeight:720,currentTime:1};

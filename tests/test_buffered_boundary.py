@@ -18,3 +18,11 @@ def test_estimated_contact_requires_measured_bracket_and_valid_fit():
     assert verified_buffered_boundary(event, None, .1, 0., .04)[0] == "OUT"
     assert verified_buffered_boundary(dict(event, measured_fit={}), None, .1, 0., .04)[0] is None
     assert verified_buffered_boundary(dict(event, measured_fit=dict(event["measured_fit"],fit_residual_px=None)), None, .1, 0., .04)[0] is None
+
+
+def test_user_point_policy_classifies_line_without_bypassing_ground_checks():
+    event=dict(ground_contact='confirmed',ground_evidence='shadow_convergence',signed_dist_m=0.)
+    assert verified_buffered_boundary(event,None,.1,0.,.04,point_policy=True)[0]=='IN'
+    assert verified_buffered_boundary(dict(event,signed_dist_m=-.03),None,.1,0.,.04,point_policy=True)[0]=='OUT'
+    assert verified_buffered_boundary(dict(event,ground_contact='unconfirmed'),None,.1,0.,.04,point_policy=True)[0] is None
+    assert verified_buffered_boundary(event,'possible_airborne_or_player_contact',.1,0.,.04,point_policy=True)[0] is None

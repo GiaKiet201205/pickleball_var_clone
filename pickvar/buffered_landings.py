@@ -96,7 +96,7 @@ def _racket_rejection(a, rejected, fps, scale, strict=False):
     reason=rejected.get('review_reason')
     strict_floor_veto=strict and reason in ('no_observed_floor_rebound','powered_rebound',
         'lateral_stroke_or_track_switch','inconsistent_rebound_location','far_out_requires_shadow',
-        'out_near_player_requires_shadow','paint_boundary_disagrees')
+        'out_near_player_requires_shadow','perspective_out_requires_shadow','paint_boundary_disagrees')
     if (rejected.get('proposal_status')!='deferred'
             or not (explicit_racket_reason(reason) or explicit_floor_rejection(reason) or strict_floor_veto)
             or a.get('scene_id')!=rejected.get('scene_id')):

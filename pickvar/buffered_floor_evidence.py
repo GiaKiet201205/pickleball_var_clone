@@ -77,14 +77,35 @@ def ground_publication_evidence(event, ball, players, fps, scale=1., visual_samp
     # Scale thresholds in source pixels; tiny far balls need smaller
     # absolute displacement, not a near-court minimum velocity.
     vertical=max(.45*scale, .12*radius)
-    if vin[1]<vertical or vout[1]>-vertical or vin[1]-vout[1]<2.5*vertical:
+    impulse=float(vin[1]-vout[1])
+    ordinary=vin[1]>=vertical and vout[1]<=-vertical
+    perspective=(not ordinary and event.get('source') in ('fitted_side_floor','curved_side_floor')
+                 and event.get('measured_fit') is not None)
+    required=max(2.5*vertical,.25*speed) if perspective else 2.5*vertical
+    if impulse<required or not (ordinary or perspective):
         return None, 'no_observed_floor_rebound'
     if abs(vout[0]-vin[0])>max(2*scale,.50*speed):
         return None, 'lateral_stroke_or_track_switch'
     if max(ra,rb)>max(1.8*scale,.35*radius) or max(np.linalg.norm(a-b),np.linalg.norm((a+b)/2-xy))>max(3*scale,1.25*radius):
         return None, 'inconsistent_rebound_location'
-    if abs(vout[1])>max(2*scale,1.45*vin[1]):
+    # Short legs have subpixel jitter: include their measured fit uncertainty.
+    velocity_slack=max(.35*scale,2*(ra+rb))
+    if ordinary and abs(vout[1])>max(2*scale,1.45*vin[1])+velocity_slack:
         return None, 'powered_rebound'
+    if perspective:
+        t=np.asarray([p['f']-f for p in around],float)
+        values=np.asarray([[p['x'],p['y']] for p in around],float)
+        smooth=np.column_stack([np.polyval(np.polyfit(t,values[:,k],2),t) for k in (0,1)])
+        smooth_error=float(np.mean(np.sum((values-smooth)**2,axis=1)))
+        if smooth_error<=1.4*max(ra,rb)**2+.12*scale**2:
+            return None,'no_observed_floor_rebound'
+        # Image-y includes motion along the floor. Keep rear/side OUTs
+        # conservative unless independent shadow evidence has already passed.
+        xy_court=event.get('court_xy')
+        from .court import COURT_W,COURT_L
+        if (event.get('verdict')!='IN' or xy_court is None or len(xy_court)!=2
+                or not (0<=xy_court[0]<=COURT_W and 0<=xy_court[1]<=COURT_L)):
+            return None,'perspective_out_requires_shadow'
     if min(before[-1]['f']-before[0]['f'], after[-1]['f']-after[0]['f'])<2:
         return None, 'insufficient_rebound_samples'
     # Red calls deserve the stricter policy. A wall/paddle bounce behind the

@@ -24,6 +24,46 @@ def test_real_measured_rebound_and_airborne_turn():
     assert ground_publication_evidence(call(occluded=True),samples(),{},60)[1]=='ground_unconfirmed'
 
 
+def test_perspective_rebound_can_keep_same_image_y_direction():
+    for incoming,outgoing in [(12.,3.),(-2.,-6.)]:
+        ball=[dict(f=f,t=f/60,x=100+3*(f-30),y=300+(incoming if f<=30 else outgoing)*(f-30),
+                   state='det',seg=1,conf=.8,radius_px=3.) for f in range(25,36)]
+        event=call(source='fitted_side_floor',measured_fit={'support_frames':list(range(25,36))})
+        assert ground_publication_evidence(event,ball,{},60)==('continuous_measured_rebound',None)
+        assert ground_publication_evidence(dict(event,verdict='OUT',court_xy=[-.4,4]),ball,{},60)[1]=='perspective_out_requires_shadow'
+        assert check_buffered_call(event,ball,{},60,1.,{},lambda *args:'low_racket_proximity',[],[])[1]=='low_racket_proximity'
+
+
+def test_distant_real_rebound_velocity_jitter_has_bounded_slack():
+    # Measured 60 FPS approach/departure from frame 3754 of train_1588_1.
+    xy=[(998.71,436.48),(999.47,439.68),(999.85,442.88),(1000.23,446.08),
+        (1000.98,441.94),(1000.98,437.80),(1001.73,432.52)]
+    ball=[dict(f=3751+i,t=(3751+i)/60,x=x,y=y,state='det',seg=1,radius_px=2.) for i,(x,y) in enumerate(xy)]
+    event=call(frame=3754,frame_exact=3753.991377100916,ground_frame=3753.991377100916,
+               image_xy=[1000.6932943446475,445.89886966326424])
+    assert ground_publication_evidence(event,ball,{},60,1.5)==('continuous_measured_rebound',None)
+    # A large clean powered stroke must not get the jitter allowance.
+    powered=samples()
+    for p in powered:
+        if p['f']>30:p['y']=300-10*(p['f']-30)
+    assert ground_publication_evidence(call(),powered,{},60)[1]=='powered_rebound'
+
+
+def test_normal_shallow_rebound_does_not_get_new_lateral_speed_threshold():
+    ball=samples()
+    for p in ball:p['x']=100+20*(p['f']-30)
+    assert ground_publication_evidence(call(),ball,{},60)==('continuous_measured_rebound',None)
+
+
+def test_away_rebound_is_proposed_only_when_perspective_recovery_enabled():
+    from pickvar.automatic_calls import fitted_side_landings
+    ball=[dict(f=f,t=f/60,x=100+3*(f-30),y=300+(-2 if f<=30 else -6)*(f-30),
+               state='det',seg=1,conf=.8,radius_px=3.) for f in range(25,36)]
+    assert not fitted_side_landings(ball,[],{},60)
+    proposed=fitted_side_landings(ball,[],{},60,perspective_recovery=True)
+    assert any(abs(e['frame_exact']-30)<1 for e in proposed)
+
+
 def test_out_far_wall_and_racket_risk_require_independent_shadow():
     assert ground_publication_evidence(call('OUT'),samples(),{},60)[0]=='continuous_measured_rebound'
     assert ground_publication_evidence(call('OUT',court_xy=[3,15]),samples(),{},60)[1]=='far_out_requires_shadow'

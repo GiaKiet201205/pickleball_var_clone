@@ -296,7 +296,7 @@ def mark_side_net_contacts(events, ball, projections, fps):
     return result
 
 
-def verified_buffered_boundary(item,reason,uncertainty,radius,close_band):
+def verified_buffered_boundary(item,reason,uncertainty,radius,close_band,point_policy=False):
     """Conservative side-view floor call; no binary label for ambiguous evidence."""
     if item.get('ground_contact') not in ('confirmed','estimated') or item.get('net_contact'):
         return None,'ground_unconfirmed_or_net_contact'
@@ -327,6 +327,8 @@ def verified_buffered_boundary(item,reason,uncertainty,radius,close_band):
                 or not np.isfinite(residual) or not np.isfinite(mismatch)
                 or residual>4. or mismatch>4.):
             return None,'insufficient_measured_contact'
+    if point_policy:
+        return ('IN' if distance>=-1e-6 else 'OUT'),None
     if distance+radius>margin:
         return 'IN',None
     # A small extra allowance for the physical ball and projected center.
@@ -462,7 +464,8 @@ def apply_near_half_calls(events,players,projections,fps,cfg,automatic=False):
         if automatic and snapshot.get('view')=='side' and cfg['analyze'].get('buffered_verified_calls',False):
             # The on-screen binary label is a floor-boundary estimate, not a
             # guessed rally fault or an airborne crossing. Respect uncertainty.
-            verdict,blocked=verified_buffered_boundary(item,reason,uncertainty,radius,court_cfg['close_band_m'])
+            verdict,blocked=verified_buffered_boundary(item,reason,uncertainty,radius,court_cfg['close_band_m'],
+                point_policy=cfg['analyze'].get('contact_bounds_policy',False))
             if verdict is None:
                 item.pop('verdict',None);item.pop('spatial_verdict',None)
                 item.update(needs_review=True,line_call_status='withheld',line_call_reason=blocked)

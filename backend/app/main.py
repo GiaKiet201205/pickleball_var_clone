@@ -352,7 +352,8 @@ class LiveEventSummary:
             events=sorted(events+direct,key=lambda e:e['frame_exact'])
         if view=="side":
             events+=restrict_events_to_scenes(fitted_side_landings(ball,events,players,fps,motion_samples,
-                small_ball_recovery=cfg['analyze'].get('buffered_strict_floor',False)),analysis_spans)
+                small_ball_recovery=cfg['analyze'].get('buffered_strict_floor',False),
+                perspective_recovery=cfg['analyze'].get('buffered_strict_floor',False)),analysis_spans)
         events=consolidate_floor_contacts(estimate_floor_contacts(events,ball,fps,view,players),ball,fps)
         from pickvar.contact_localization import refine_bounce_locations
         events=refine_bounce_locations(events,ball,fps,view)
@@ -480,7 +481,7 @@ def _run_analysis(
             # Fast sequential mode retains the full V8.2 final pass; avoid
             # repeating four tiles and a second ROI search on every frame.
             cfg['analyze'].update(buffered_fast=True,buffered_court_refine=True,
-                buffered_verified_calls=True,buffered_strict_floor=True,contact_bounds_policy=False,
+                buffered_verified_calls=True,buffered_strict_floor=True,contact_bounds_policy=True,
                 ball_imgsz=max(1280,int(cfg['analyze'].get('ball_imgsz',1536))),
                 ball_tile_imgsz=max(640,int(cfg['analyze'].get('ball_tile_imgsz',960))),pose_imgsz=768,pose_stride=5)
             cfg['analyze']['tracker']['max_interp']=max(5,cfg['analyze']['tracker']['max_interp'])

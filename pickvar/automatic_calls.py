@@ -5,7 +5,7 @@ from .ground_contact import ball_hidden_by_person
 from .court import CourtHomography, COURT_W, COURT_L, NET_Y
 
 
-def curved_side_landings(ball,events,players,fps,motion_samples=None):
+def curved_side_landings(ball,events,players,fps,motion_samples=None,perspective_recovery=False):
     """A shared ballistic curvature allows two outgoing observations to suffice.
 
     Four measured incoming points establish curvature before fitting a velocity
@@ -26,9 +26,10 @@ def curved_side_landings(ball,events,players,fps,motion_samples=None):
         delta=vin-vout;den=float(np.dot(delta,delta))
         if den<1e-6 or accel[1]<0:continue
         dt=-float(np.dot(origin-target,delta))/den
-        if not 0<=dt<=ts[4]:continue
+        if not -1e-6<=dt<=ts[4]+1e-6:continue
+        dt=float(np.clip(dt,0,ts[4]))
         before=vin+2*accel*dt;after=vout+2*accel*dt;speed=float(np.linalg.norm(before))
-        if speed<3 or before[1]<1.5 or delta[1]<max(2,speed*.35) or abs(delta[0])>max(2,speed*.4):continue
+        if speed<3 or (before[1]<1.5 and not perspective_recovery) or delta[1]<max(2,speed*.35) or abs(delta[0])>max(2,speed*.4):continue
         pin=origin+vin*dt+accel*dt**2;pout=target+vout*dt+accel*dt**2
         miss=float(np.linalg.norm(pin-pout))
         if miss>max(4.,speed*.35):continue
@@ -60,7 +61,7 @@ def curved_side_landings(ball,events,players,fps,motion_samples=None):
     return result
 
 
-def fitted_side_landings(ball,events,players,fps,motion_samples=None,small_ball_recovery=False):
+def fitted_side_landings(ball,events,players,fps,motion_samples=None,small_ball_recovery=False,perspective_recovery=False):
     """Fit a floor impulse between received frames, including forward bounces.
 
     The contact need not coincide with a sampled image-y maximum. Both legs
@@ -70,7 +71,7 @@ def fitted_side_landings(ball,events,players,fps,motion_samples=None,small_ball_
     from .events import _time_axis
     points=[p for p in ball if p.get('state')=='det']
     hits=[e for e in events if e['type']=='hit' and e.get('source')!='trajectory_inference'];keys=sorted(players);result=[]
-    for count in (3,2):
+    for count in ((4,3,2) if perspective_recovery else (3,2)):
         for i in range(count-1,len(points)-count):
             samples=points[i-count+1:i+count+1]
             if len({p['seg'] for p in samples})!=1:continue
@@ -84,7 +85,10 @@ def fitted_side_landings(ball,events,players,fps,motion_samples=None,small_ball_
             # Distant pickleballs may travel only one source pixel per
             # frame. Keep continuous measurable rebounds as candidates for
             # the strict publication gate rather than silently dropping them.
-            if min(speed,out)<(.55 if small else 1) or speed<(.75 if small else 3) or vin[1]<(.45 if small else 1.5):continue
+            if (min(speed,out)<(.55 if small else 1) or speed<(.75 if small else 3)
+                    or (vin[1]<(.45 if small else 1.5) and not perspective_recovery)):continue
+            if (perspective_recovery and not (vin[1]>0 and vout[1]<0)
+                    and vin[1]-vout[1]<max(.9 if small else 2.,speed*.25)):continue
             angle=np.degrees(np.arccos(np.clip(np.dot(vin,vout)/max(speed*out,1e-9),-1,1)))
             if abs(vout[0]-vin[0])>max(2.,speed*.65):continue
             reverse=vout[1]<(-.35 if small else -.45)
@@ -92,7 +96,8 @@ def fitted_side_landings(ball,events,players,fps,motion_samples=None,small_ball_
             if not (reverse or forward):continue
             if count==2 and (vin[1]-vout[1]<speed*.45 or abs(vout[0]-vin[0])>max(2.,speed*.35)):continue
             delta=vin-vout;dt=-float(np.dot(a[1]-b[1],delta))/max(float(np.dot(delta,delta)),1e-9)
-            if not 0<=dt<=ts[count]:continue
+            if not -1e-6<=dt<=ts[count]+1e-6:continue
+            dt=float(np.clip(dt,0,ts[count]))
             pin,pout=a[1]+vin*dt,b[1]+vout*dt
             if np.linalg.norm(pin-pout)>max(4.,speed*.22):continue
             split=np.vstack([ts[:count,None]*vin+a[1],ts[count:,None]*vout+b[1]])
@@ -115,7 +120,7 @@ def fitted_side_landings(ball,events,players,fps,motion_samples=None,small_ball_
                                    bracket_frames=[int(samples[count-1]['f']),int(samples[count]['f'])],
                                    fit_residual_px=float(np.sqrt(np.mean(np.sum((xy-split)**2,axis=1)))),
                                    leg_mismatch_px=float(np.linalg.norm(pin-pout)))))
-    return consolidate_floor_contacts(result+curved_side_landings(ball,events,players,fps,motion_samples),ball,fps)
+    return consolidate_floor_contacts(result+curved_side_landings(ball,events,players,fps,motion_samples,perspective_recovery),ball,fps)
 
 
 def estimate_floor_contacts(events, ball, fps, view, players=None):
