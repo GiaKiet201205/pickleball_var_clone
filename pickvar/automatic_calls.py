@@ -60,7 +60,7 @@ def curved_side_landings(ball,events,players,fps,motion_samples=None):
     return result
 
 
-def fitted_side_landings(ball,events,players,fps,motion_samples=None):
+def fitted_side_landings(ball,events,players,fps,motion_samples=None,small_ball_recovery=False):
     """Fit a floor impulse between received frames, including forward bounces.
 
     The contact need not coincide with a sampled image-y maximum. Both legs
@@ -79,10 +79,15 @@ def fitted_side_landings(ball,events,players,fps,motion_samples=None):
             xy=np.asarray([[p['x'],p['y']] for p in samples],float)
             a=np.polyfit(ts[:count],xy[:count],1);b=np.polyfit(ts[count:],xy[count:],1)
             vin,vout=a[0],b[0];speed=float(np.linalg.norm(vin));out=float(np.linalg.norm(vout))
-            if min(speed,out)<1 or speed<3 or vin[1]<1.5:continue
+            radii=[p.get('display_radius_px') or p.get('radius_px') for p in samples]
+            small=small_ball_recovery and count==3 and all(r is not None for r in radii) and float(np.median(radii))<=3.5
+            # Distant pickleballs may travel only one source pixel per
+            # frame. Keep continuous measurable rebounds as candidates for
+            # the strict publication gate rather than silently dropping them.
+            if min(speed,out)<(.55 if small else 1) or speed<(.75 if small else 3) or vin[1]<(.45 if small else 1.5):continue
             angle=np.degrees(np.arccos(np.clip(np.dot(vin,vout)/max(speed*out,1e-9),-1,1)))
             if abs(vout[0]-vin[0])>max(2.,speed*.65):continue
-            reverse=vout[1]<-.45
+            reverse=vout[1]<(-.35 if small else -.45)
             forward=vout[1]<vin[1]*.7 and vin[1]-vout[1]>max(2.,speed*.25) and angle<60
             if not (reverse or forward):continue
             if count==2 and (vin[1]-vout[1]<speed*.45 or abs(vout[0]-vin[0])>max(2.,speed*.35)):continue
@@ -94,7 +99,7 @@ def fitted_side_landings(ball,events,players,fps,motion_samples=None):
             if np.max(np.linalg.norm(xy-split,axis=1))>max(3.,speed*.3):continue
             smooth=np.column_stack([np.polyval(np.polyfit(ts,xy[:,k],2),ts) for k in (0,1)])
             smooth_error=float(np.mean((xy-smooth)**2));split_error=float(np.mean((xy-split)**2))
-            if smooth_error<split_error*1.15+.2:continue
+            if smooth_error<split_error*1.15+(.06 if small else .2):continue
             point=(pin+pout)/2
             frame=float(np.interp(dt,ts,[p['f'] for p in samples]));time=samples[count-1].get('t',samples[count-1]['f']/fps)+dt/fps
             if any(abs(e['t']-time)<.12 and np.linalg.norm(point-np.asarray(e.get('image_xy',point)))<max(20,speed*.5) for e in hits):continue

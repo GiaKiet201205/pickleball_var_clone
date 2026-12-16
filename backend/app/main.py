@@ -351,7 +351,8 @@ class LiveEventSummary:
             direct=restrict_events_to_scenes(shadow_landings(ball,visual_samples,fps),analysis_spans)
             events=sorted(events+direct,key=lambda e:e['frame_exact'])
         if view=="side":
-            events+=restrict_events_to_scenes(fitted_side_landings(ball,events,players,fps,motion_samples),analysis_spans)
+            events+=restrict_events_to_scenes(fitted_side_landings(ball,events,players,fps,motion_samples,
+                small_ball_recovery=cfg['analyze'].get('buffered_strict_floor',False)),analysis_spans)
         events=consolidate_floor_contacts(estimate_floor_contacts(events,ball,fps,view,players),ball,fps)
         from pickvar.contact_localization import refine_bounce_locations
         events=refine_bounce_locations(events,ball,fps,view)
@@ -392,9 +393,14 @@ class LiveEventSummary:
                 # Geometry alone cannot distinguish a racket strike from a
                 # bounce. Run the same anatomical safeguards before any
                 # buffered IN/OUT is published, not only in the EOF pass.
-                if (contact_guard is not None and event.get('ground_contact') in ('confirmed','estimated')
-                        and event.get('verdict') in ('IN','OUT')):
-                    reason=contact_guard(event,players,ball,contact_context_events,analysis_spans)
+                if event.get('ground_contact') in ('confirmed','estimated') and event.get('verdict') in ('IN','OUT'):
+                    if view=='side' and cfg['analyze'].get('buffered_strict_floor',False):
+                        from pickvar.buffered_floor_evidence import check_buffered_call
+                        evidence,reason=check_buffered_call(event,ball,players,fps,
+                            getattr(contact_guard,'scale',1.),visual_samples,contact_guard,contact_context_events,analysis_spans)
+                        if evidence:public['ground_publication_evidence']=event['ground_publication_evidence']=evidence
+                    else:
+                        reason=contact_guard(event,players,ball,contact_context_events,analysis_spans) if contact_guard else None
                     if reason:
                         self.bounce_rejections[reason]+=1
                         rejected=dict(event,ground_contact='rejected',ground_evidence=reason,proposal_status='deferred',review_reason=reason)
@@ -474,8 +480,11 @@ def _run_analysis(
             # Fast sequential mode retains the full V8.2 final pass; avoid
             # repeating four tiles and a second ROI search on every frame.
             cfg['analyze'].update(buffered_fast=True,buffered_court_refine=True,
-                buffered_verified_calls=True,contact_bounds_policy=False,
-                ball_imgsz=1280,ball_tile_imgsz=640,pose_imgsz=768,pose_stride=5)
+                buffered_verified_calls=True,buffered_strict_floor=True,contact_bounds_policy=False,
+                ball_imgsz=max(1280,int(cfg['analyze'].get('ball_imgsz',1536))),
+                ball_tile_imgsz=max(640,int(cfg['analyze'].get('ball_tile_imgsz',960))),pose_imgsz=768,pose_stride=5)
+            cfg['analyze']['tracker']['max_interp']=max(5,cfg['analyze']['tracker']['max_interp'])
+            cfg['analyze']['tracker']['max_missed']=max(5,cfg['analyze']['tracker']['max_missed'])
             # Avoid whole-video background prepasses before first frame.
             cfg['analyze']['ball_background_filter']=False
             cfg['analyze'].setdefault('player',{})['background_recovery']=False
@@ -539,6 +548,9 @@ def _run_analysis(
                         if recovered.get('shadow') is not None:visual_samples[k]=recovered['shadow']
                         if recovered.get('motion') is not None:motion_samples[k]=recovered['motion']
                         break
+            for p in video_meta.get('acquired_display',[]):
+                if ready_count<=p['f']<len(annotations):
+                    annotations[p['f']]['_acquired_ball']=p
             for gap in video_meta.get('display_gap_pixels',[]):
                 if 0<=gap['f']<len(annotations):annotations[gap['f']]['_display_gap_pixel']=gap
             if ball:
@@ -668,6 +680,8 @@ def _run_analysis(
                     with _jobs_lock:
                         for i in range(ready_count,target):
                             a=annotations[i];p=clean.get(a['frame'])
+                            acquired=a.pop('_acquired_ball',None)
+                            if acquired is not None and (p is None or p.get('state')=='interp'):p=acquired
                             if a.get('primary_view') and not a['primary_view']['accepted']:p=None
                             a['ball']=[p['x'],p['y']] if p else None
                             a['ball_state']=p['state'] if p else None
@@ -715,7 +729,7 @@ def _run_analysis(
             landing_estimates=public_landing_estimates(result["events"],geometry)
             contact_markers=public_contact_markers(result["events"],geometry)
             if buffered:
-                from pickvar.buffered_landings import reconcile_buffered_landings
+                from pickvar.buffered_landings import reconcile_buffered_landings,final_verified_candidates
                 # Completion is not a reset of previously settled observations.
                 # V8.2 can explicitly correct or withdraw a call when a
                 # matching contact was rejected as racket/volley. Mere
@@ -737,9 +751,21 @@ def _run_analysis(
                     for e in live_counts.event_log if e.get('type')=='bounce' and poster_rejection(e)]
                 landing_estimates=[e for e in landing_estimates if not poster_rejection(e)]
                 contact_markers=[e for e in contact_markers if not poster_rejection(e)]
+                strict_policy=result['meta']['view']=='side' and cfg['analyze'].get('buffered_strict_floor',False)
+                paint_conflicts=[]
+                if strict_policy:
+                    # The final paint pass localizes proposals, but never
+                    # upgrades a speculative impact into a coloured call.
+                    # Only candidates independently checked against measured
+                    # flight + exact-frame pose enter final reconciliation.
+                    landing_estimates,paint_conflicts=final_verified_candidates(
+                        [e for e in result.get('verified_buffered_landings',[]) if not poster_rejection(e)],
+                        landing_estimates,result['meta']['fps'],max(result['meta']['width'],result['meta']['height'])/1280.)
+                    contact_markers=[]
                 landing_estimates,landing_audit=reconcile_buffered_landings(
                     live_counts.event_log,landing_estimates,result['meta']['fps'],frame_times,
-                    rejected=list(result.get('bounce_v81',{}).get('deferred',()))+floor_rejected,
+                    rejected=list(result.get('bounce_v81',{}).get('deferred',()))+floor_rejected+result.get('strict_floor_rejected',[])+paint_conflicts,
+                    require_ground_proof=strict_policy,
                     buffered_rejected=[e for e in live_counts.settled_ground_candidates if e.get('ground_contact')=='rejected'],
                     image_scale=max(result['meta']['width'],result['meta']['height'])/1280.)
                 result['meta']['landing_reconciliation']=landing_audit
@@ -819,6 +845,7 @@ def _run_analysis(
             annotation['ball_state'] = point['state'] if point else None
             annotation['ball_seg'] = point['seg'] if point else None
             annotation.pop('_display_gap_pixel',None)
+            annotation.pop('_acquired_ball',None)
             annotation.update(ring_fields(point,result.get('display_gap_pixels',{}).get(annotation['frame'])))
             annotation['ball_bracketed'] = bool(point and point['state']=='interp')
             # The final replay uses stored detections, not a live label snapshot.

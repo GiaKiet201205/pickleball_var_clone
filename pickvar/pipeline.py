@@ -224,6 +224,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     frame_clock=FileFrameClock(fps,start_frame)
     frame_ball_sizes={}
     display_gap_pixels={}
+    acquired_display={}
     # All measurements are keyed by source frame, never by the last detector call.
     previous_small = None
     local_scene = 0
@@ -242,14 +243,15 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     gap_recovery=None
     if fast_buffer and view=='side' and acfg.get('buffered_bounce_recovery',True):
         from .bounce_gap_recovery import BounceGapRecovery
-        gap_recovery=BounceGapRecovery(fps)
+        gap_recovery=BounceGapRecovery(fps,max_gap=5,extra_per_second=8)
     # Only a handful of recently predicted observations can be replaced.
     recent_raw_indices={}
     contact_guard=None
     if fast_buffer and view=='side' and pose is not None and acfg.get('buffered_contact_pose',True):
         from .buffered_contact_guard import BufferedContactGuard
         contact_guard=BufferedContactGuard(video,pose.pose_model,fps,info['width'],info['height'],
-            device=device,imgsz=acfg.get('buffered_contact_pose_imgsz',960),check=check)
+            device=device,imgsz=acfg.get('buffered_contact_pose_imgsz',960),check=check,
+            require_exact=acfg.get('buffered_strict_floor',False))
     try:
         while f < n:
             check()
@@ -262,6 +264,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
             info['frame_time'] = frame_clock.time(f,source_time)
             info['recovered_ball_points']=[]
             info['display_gap_pixels']=[]
+            info['acquired_display']=[]
             court_tick=time.perf_counter()
             local_court=False
             if fast_buffer and primary is not None and near is not None and near.stabilize:
@@ -450,6 +453,16 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                     r=detector.radius_at((x,y))
                     if r is not None:sizes.append((x,y,r))
                 if sizes:frame_ball_sizes[f]=sizes
+            if fast_buffer:
+                info['acquired_display']=[]
+                for point in tracker.confirmed_prefix:
+                    sizes=frame_ball_sizes.get(point['f'],[])
+                    if sizes:
+                        x,y,r=min(sizes,key=lambda q:(q[0]-point['x'])**2+(q[1]-point['y'])**2)
+                        if (x-point['x'])**2+(y-point['y'])**2<=1.:point['radius_px']=r
+                    if point.get('radius_px') is not None:
+                        acquired_display[point['f']]=point
+                        info['acquired_display'].append(point)
             if o and o.get('state')=='det' and hasattr(detector,'radius_at'):
                 o['radius_px']=detector.radius_at([o['x'],o['y']])
                 if fast_buffer:
@@ -573,7 +586,8 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     if acfg.get('verify_ground_contacts',True):
         events=verify_ground_contacts(video,events,ball,players,fps,view,ground_observations)
         events+=restrict_events_to_scenes(shadow_landings(ball,ground_observations,fps),analysis_spans)
-    if view=="side":events+=restrict_events_to_scenes(fitted_side_landings(ball,events,players,fps,motion_observations),analysis_spans)
+    if view=="side":events+=restrict_events_to_scenes(fitted_side_landings(ball,events,players,fps,motion_observations,
+        small_ball_recovery=fast_buffer and acfg.get('buffered_strict_floor',False)),analysis_spans)
     events=consolidate_floor_contacts(estimate_floor_contacts(events,ball,fps,view,players),ball,fps)
     from .contact_localization import refine_bounce_locations
     events=refine_bounce_locations(events,ball,fps,view)
@@ -582,6 +596,24 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     if acfg['court'].get('strict_var', False):
         from .adjudication import strict_candidate
         events = [strict_candidate(e) if e['type'] == 'bounce' else e for e in events]
+    # Independently validate EOF candidates (including the final guard
+    # window). The speculative V8.2/paint pass below remains diagnostic.
+    verified_buffered_landings=[]
+    strict_floor_rejected=[]
+    if fast_buffer and view=='side' and acfg.get('buffered_strict_floor',False):
+        from .buffered_floor_evidence import check_buffered_call
+        try:
+            for e in events:
+                if e.get('type')!='bounce' or e.get('verdict') not in ('IN','OUT'):continue
+                evidence,reason=check_buffered_call(e,ball,players,fps,max(info['width'],info['height'])/1280.,
+                    ground_observations,contact_guard,events,analysis_spans)
+                if evidence:
+                    verified_buffered_landings.append(dict(e,ground_publication_evidence=evidence))
+                else:
+                    observations['strict_floor_'+reason]+=1
+                    strict_floor_rejected.append(dict(e,proposal_status='deferred',review_reason=reason))
+        finally:
+            if contact_guard is not None:contact_guard.close()
     check()
     v81_result = None
     if v81_enabled:
@@ -629,6 +661,12 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         from .display_track import recover_display_track
         display_ball=recover_display_track(ball,v81_raw,analysis_spans,backfill_times,fps,info['width'],f)
         observations['display_recovered_frames']=len(display_ball)-len(ball)
+    if fast_buffer and acquired_display:
+        selected={p['f']:p for p in display_ball}
+        for k,p in acquired_display.items():
+            if k not in selected or selected[k].get('state')=='interp':
+                selected[k]=p
+        display_ball=[selected[k] for k in sorted(selected)]
     if fast_buffer or use_v2:
         for point in display_ball:
             if point.get('state')!='det' or point.get('radius_px') is not None:continue
@@ -652,6 +690,8 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                  'camera_selection':view_selection,'requested_camera':requested_cam,
                  'near_court_status':near.status() if near is not None else None},
         "ball": ball, "display_ball": display_ball, "players": players, "events": events,
+        "verified_buffered_landings":verified_buffered_landings,
+        "strict_floor_rejected":strict_floor_rejected,
         **({'bounce_recovery_stats':dict(gap_recovery.stats),'bounce_diagnostic_raw':v81_raw} if gap_recovery is not None else {}),
         'court_projections':near.history if near is not None else {},
         'display_gap_pixels':display_gap_pixels,

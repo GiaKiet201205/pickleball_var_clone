@@ -222,6 +222,7 @@ class BallTracker:
         self.last_measurement = None
         self.motion_measurement = None
         self.duplicate_elapsed = 0.
+        self.confirmed_prefix=[]
 
     def set_frame_size(self,width,height):
         self.gate_px=self.base_gate_px*max(.5,min(3.,max(width,height)/self.gate_reference_px))
@@ -305,6 +306,13 @@ class BallTracker:
             return sum(p[2] for p in path)/len(path) + .1*min(1., speed/(15*scale))
         chosen = max(confirmed, key=score)
         result = self._start(f, chosen[-1][:3])
+        # Retain the real model observations that established a moving
+        # candidate, not just the last frame when confirmation arrived.
+        # Sequential playback can show these, but contact evidence must not
+        # treat the acquisition prefix as an established tracking segment.
+        self.confirmed_prefix=[dict(f=int(k),x=x,y=y,conf=c,state='det',seg=self.seg,
+                                    display_recovered=True,measurement_source='confirmed_acquisition')
+                               for x,y,c,k in chosen[:-1]]
         elapsed=max(1e-6,chosen[-1][3]-chosen[-2][3])
         self.kf.s[2:] = [(chosen[-1][0]-chosen[-2][0])/elapsed, (chosen[-1][1]-chosen[-2][1])/elapsed]
         return result
@@ -345,6 +353,7 @@ class BallTracker:
         return self._static[k] > self.static_thresh
 
     def update(self, f: int, dets, dt=1.):
+        self.confirmed_prefix=[]
         if self.min_candidate_conf:
             dets=[d for d in dets if d[2] >= self.min_candidate_conf]
         # Count consecutive occupied frames, not all historical visits. Revisits
@@ -362,7 +371,12 @@ class BallTracker:
         px, py = self.kf.predict(dt)
         speed = float(np.linalg.norm(self.kf.s[2:]))
         miss_factor = min(2.0, 1.0 + 0.5 * self.missed)
-        gate = (self.gate_px + 2 * speed) * max(1., dt) * miss_factor        
+        gate = (self.gate_px + 2 * speed) * max(1., dt) * miss_factor
+        if self._in_far((px,py)):
+            # A full-image gate spans much of the far court; it can associate
+            # a poster or another ball instead of the tiny real ball.
+            scale=self.gate_px/max(1.,self.base_gate_px)
+            gate=min(gate,max(14*scale, 9*scale+3.5*speed+6*scale*self.missed)*max(1.,dt))
         best, best_cost = None, math.inf
         for (x, y, c) in dets:
             d = math.hypot(x - px, y - py)
@@ -371,6 +385,7 @@ class BallTracker:
                 if cost < best_cost:
                     best, best_cost = (x, y, c), cost
         if best is not None:
+            self._pending=[];self._pending_frame=None
             velocity_before_update=self.kf.s[2:].copy()
             self.kf.update(best[:2])
             if self.last_measurement is not None:
@@ -391,6 +406,13 @@ class BallTracker:
             self.missed = 0
             return {"f": f, "x": best[0], "y": best[1], "conf": best[2], "state": "det", "seg": self.seg}
         self.missed += 1
+        if self.far_acquire and self.acquire_confirm>=2 and self.missed<=self.max_missed:
+            # If the ball abruptly changes direction, don't spend the entire
+            # missed-frame allowance looking at a wrong trajectory. Re-seed
+            # only from a separately confirmed moving sequence, never a lone
+            # high-confidence detection elsewhere in the scene.
+            recovered=self._start_candidate(f,dets)
+            if recovered is not None:return recovered
         if self.missed > self.max_missed:
             self.kf, self.missed = None, 0
             if dets:

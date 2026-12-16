@@ -129,7 +129,7 @@ class BallDetector:
         return kept
 
     def _predict(self, frame, imgsz, conf=None):
-        kw = dict(imgsz=imgsz, conf=self.conf if conf is None else conf, verbose=False, max_det=10,
+        kw = dict(imgsz=imgsz, conf=self.conf if conf is None else conf, verbose=False, max_det=getattr(self,'buffered_max_det',10),
                   classes=self.classes)
         if self.half:
             kw['half'] = True
@@ -171,6 +171,7 @@ class BallDetector:
         self.buffered_far_roi=bool(cfg.get('buffered_far_roi',True))
         self.buffered_far_roi_imgsz=max(640,int(cfg.get('buffered_far_roi_imgsz',1280)))
         self.buffered_motion_filter=bool(cfg.get('buffered_motion_filter',True))
+        self.buffered_max_det=24 if cfg.get('buffered_fast',False) else 10
 
     def _tile_candidates(self, frame):
         """Four overlapping crops, remapped into original image coordinates."""
@@ -297,9 +298,16 @@ class BallDetector:
         from .ball_pixels import BufferedMotionHistory
         if not hasattr(self,'buffered_motion'):self.buffered_motion=BufferedMotionHistory()
         def filter_candidates(points):
-            points=self._filter_static(frame,points)
-            if not getattr(self,'buffered_motion_filter',True):return points
-            return [p for p in points if self.buffered_motion.changed(frame,p[:2]) is not False]
+            if not getattr(self,'buffered_motion_filter',True):return self._filter_static(frame,points)
+            # Do not blacklist a real ball just because it passes through a
+            # previously occupied cell/poster/line. Source-pixel change takes
+            # precedence over the historic coordinate-only static filter.
+            kept=[]
+            for p in points:
+                changed=self.buffered_motion.changed(frame,p[:2])
+                if changed is True:kept.append(p)
+                elif changed is None:kept.extend(self._filter_static(frame,[p]))
+            return kept
         def finish(points):
             self.buffered_motion.observe(frame)
             return points
@@ -316,11 +324,11 @@ class BallDetector:
             hi=np.minimum([w,h],np.ceil(centre+radius).astype(int))
             if np.all(hi-lo>=24):
                 used_local=True
-                size=far_imgsz if far else 640 if critical else 512
+                size=far_imgsz if far else 768 if critical else 640
                 local=[(float(x+lo[0]),float(y+lo[1]),c) for x,y,c in self._predict(frame[lo[1]:hi[1],lo[0]:hi[0]],size)]
                 sizes=[(x+lo[0],y+lo[1],r) for x,y,r in self._last_sizes]
                 gate=max(20.,min(radius,tracker.gate_px+np.linalg.norm(velocity)))
-                supported=sorted((p for p in filter_candidates(local) if p[2]>=max(.10 if far else .15,self.conf) and np.linalg.norm(np.asarray(p[:2])-centre)<=min(gate,max(12.,2.5*np.linalg.norm(velocity)+8) if far else gate)),key=lambda p:p[2],reverse=True)
+                supported=sorted((p for p in filter_candidates(local) if p[2]>=max(.06 if far else .12,self.conf) and np.linalg.norm(np.asarray(p[:2])-centre)<=min(gate,max(12.,2.5*np.linalg.norm(velocity)+8) if far else gate)),key=lambda p:p[2],reverse=True)
                 if supported and (len(supported)==1 or supported[0][2]-supported[1][2]>=.12):
                     self._frame_sizes=sizes
                     self.live_ball_path='far_measured_crop' if far else 'measured_crop'
@@ -329,13 +337,14 @@ class BallDetector:
         # Following a miss at the distant end, use the second pass on the
         # entire high-resolution far search window instead of downsampling
         # back to the full image. Periodic full scans still cover other zones.
-        if used_local and far and far_roi is not None:
+        if used_local and far and far_roi is not None and tracker.missed%2==0:
             x,y,x2,y2=far_roi
             extra=[(float(px+x),float(py+y),c) for px,py,c in self._predict(frame[y:y2,x:x2],far_imgsz)]
             sizes.extend((px+x,py+y,r) for px,py,r in self._last_sizes)
             used_far=True
         else:
-            full=self._global_candidates(frame)
+            full=(self._predict(frame,self.imgsz) if getattr(self,'buffered_motion_filter',True)
+                  else self._global_candidates(frame))
             sizes.extend(self._last_sizes)
         # Keep the two-call budget. When acquisition is lost, scan the
         # distant court in consecutive triples, even if a global distractor

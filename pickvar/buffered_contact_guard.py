@@ -36,12 +36,13 @@ def explicit_floor_rejection(reason):
 
 class BufferedContactGuard:
     def __init__(self, video, model, fps, width, height, *, device=None,
-                 imgsz=960, check=None, reader=None):
+                 imgsz=960, check=None, reader=None, require_exact=False):
         self.video, self.model, self.fps = video, model, float(fps)
         self.scale = max(width, height)/1280.
         self.device, self.imgsz = device, int(imgsz)
         self.check = check or (lambda: None)
         self.reader = reader
+        self.require_exact=bool(require_exact)
         self.cap = None
         self.cache = OrderedDict()
 
@@ -94,13 +95,13 @@ class BufferedContactGuard:
     def __call__(self, event, players, ball, events, spans):
         point = event.get('image_xy')
         if point is None or self.model is None:
-            return None
+            return 'ground_pose_unavailable' if self.require_exact else None
         f = int(round(event.get('ground_frame') if event.get('ground_frame') is not None else event['frame_exact']))
         span = next((s for s in spans or []
                      if s['start'] <= f <= s['end'] and
                      s.get('scene_id',0) == event.get('scene_id',0)), None)
         if span is None:
-            return None
+            return 'ground_pose_unavailable' if self.require_exact else None
         radius = max(1, round(.033*self.fps))
         # Search in the scene only; no pose can leak across a camera cut.
         left, right = max(span['start'],f-radius), min(span['end'],f+radius)
@@ -120,6 +121,8 @@ class BufferedContactGuard:
         indices = sorted(set((left,f,right)))
         missing = [k for k in indices if k not in self.cache]
         images = self._read_frames(missing) if missing else {}
+        if self.require_exact and f not in self.cache and f not in images:
+            return 'ground_pose_unavailable'
         exact = self._poses(f, images)
         reason = final_paddle_flag(candidate,exact,events,self.scale,self.fps)
         if reason:

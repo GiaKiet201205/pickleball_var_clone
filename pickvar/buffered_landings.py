@@ -89,12 +89,16 @@ def _distance(a,b,fps):
     return dt/limit+dist/gate
 
 
-def _racket_rejection(a, rejected, fps, scale):
+def _racket_rejection(a, rejected, fps, scale, strict=False):
     # Keep this stricter than the ordinary matching gate: a real bounce
     # immediately before a low volley must not be withdrawn as that volley.
     from .buffered_contact_guard import explicit_racket_reason, explicit_floor_rejection
+    reason=rejected.get('review_reason')
+    strict_floor_veto=strict and reason in ('no_observed_floor_rebound','powered_rebound',
+        'lateral_stroke_or_track_switch','inconsistent_rebound_location','far_out_requires_shadow',
+        'out_near_player_requires_shadow','paint_boundary_disagrees')
     if (rejected.get('proposal_status')!='deferred'
-            or not (explicit_racket_reason(rejected.get('review_reason')) or explicit_floor_rejection(rejected.get('review_reason')))
+            or not (explicit_racket_reason(reason) or explicit_floor_rejection(reason) or strict_floor_veto)
             or a.get('scene_id')!=rejected.get('scene_id')):
         return False
     f, xy = _impact_frame(rejected), _point(rejected)
@@ -104,37 +108,68 @@ def _racket_rejection(a, rejected, fps, scale):
             and math.dist(_point(a),xy)<=max(6.,15.*scale))
 
 
+def final_verified_candidates(verified, paint, fps, image_scale=1.):
+    """Use final paint as a second spatial check, never as contact evidence.
+
+    Only a tightly matching, independently proved bounce can use a paint
+    proxy. Contradictory measured line geometry is withheld, not guessed.
+    """
+    result=[];rejected=[]
+    for e in verified:
+        if e.get('ground_publication_evidence') not in ('measured_shadow_contact','continuous_measured_rebound'):
+            continue
+        if _point(e) is None or _impact_frame(e) is None:continue
+        peers=[p for p in paint if p.get('verdict') in ('IN','OUT') and p.get('scene_id')==e.get('scene_id')
+               and p.get('result_kind')=='single_camera_estimate' and _impact_frame(p) is not None
+               and _point(p) is not None
+               and abs(_impact_frame(p)-_impact_frame(e))<=max(1.,fps*.033)
+               and math.dist(_point(p),_point(e))<=max(5.,6.*image_scale)]
+        if any(p['verdict']!=e['verdict'] for p in peers):
+            rejected.append(dict(e,proposal_status='deferred',review_reason='paint_boundary_disagrees'))
+            continue
+        item=dict(e,result_kind='single_camera_estimate',decision_code=1 if e['verdict']=='IN' else 2)
+        if peers:
+            p=min(peers,key=lambda p:math.dist(_point(p),_point(e)))
+            item.update(image_xy=p['image_xy'],contact_method=p.get('contact_method'),
+                        decision_method=p.get('decision_method'),paint_edges=p.get('paint_edges',[]))
+        result.append(item)
+    return result,rejected
+
+
 def reconcile_buffered_landings(settled, final, fps, frame_times=None, *,
-                                rejected=(), buffered_rejected=(), image_scale=1.):
+                                rejected=(), buffered_rejected=(), image_scale=1., require_ground_proof=False):
     fps=max(1.,float(fps))
     frame_times=frame_times or {}
-    published=[_normalize(e,fps,frame_times,'settled_buffer') for e in settled if _eligible(e,True)]
+    def proved(e):
+        return not require_ground_proof or e.get('ground_publication_evidence') in (
+            'measured_shadow_contact','continuous_measured_rebound')
+    published=[_normalize(e,fps,frame_times,'settled_buffer') for e in settled if _eligible(e,True) and proved(e)]
     reviewed=[]
     blocked_final=[]
     for e in final:
-        if not _eligible(e,False):
+        if not _eligible(e,False) or not proved(e):
             continue
         normalized=_normalize(e,fps,frame_times,'final_paint')
         # A previously inspected racket contact must not be recreated just
         # because the paint/localization stage finds an in-court pixel.
         # Independent confirmed ground evidence can supersede a pose veto.
         from .buffered_contact_guard import explicit_floor_rejection
-        veto=next((b for b in list(buffered_rejected)+[q for q in rejected if explicit_floor_rejection(q.get('review_reason'))]
-                   if _racket_rejection(normalized,b,fps,image_scale)),None)
-        if veto is not None and (e.get('ground_contact')!='confirmed' or explicit_floor_rejection(veto.get('review_reason'))):
+        veto=next((b for b in list(buffered_rejected)+[q for q in rejected if require_ground_proof or explicit_floor_rejection(q.get('review_reason'))]
+                   if _racket_rejection(normalized,b,fps,image_scale,require_ground_proof)),None)
+        if veto is not None and (require_ground_proof or e.get('ground_contact')!='confirmed' or explicit_floor_rejection(veto.get('review_reason'))):
             blocked_final.append(dict(frame=normalized['ground_frame'],time=normalized['ground_time'],reason=veto['review_reason']))
         else:
             reviewed.append(normalized)
     # One-to-one association, with both space and impact time and the scene.
     vetoes={i:e for i,a in enumerate(published)
-            if (e:=next((q for q in rejected if _racket_rejection(a,q,fps,image_scale)),None)) is not None}
+            if (e:=next((q for q in rejected if _racket_rejection(a,q,fps,image_scale,require_ground_proof)),None)) is not None}
     pairs=[]
     for i,a in enumerate(published):
         for j,b in enumerate(reviewed):
             # A loose floor association can match a different, real bounce
             # just after a rejected stroke. Do not move that bounce back in
             # time to the racket event.
-            if i in vetoes and not _racket_rejection(b,vetoes[i],fps,image_scale):
+            if i in vetoes and not _racket_rejection(b,vetoes[i],fps,image_scale,require_ground_proof):
                 continue
             score=_distance(a,b,fps)
             if score is not None:

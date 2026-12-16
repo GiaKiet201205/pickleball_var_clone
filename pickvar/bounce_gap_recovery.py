@@ -123,10 +123,16 @@ class BounceGapRecovery:
             candidates=detector._predict(crop,1024,conf=.035)
             sizes=list(getattr(detector,'_last_sizes',[]))
             ranked=[]
+            motion_history=BufferedMotionHistory()
+            if self.anchor_image is not None:
+                h,w=crop.shape[:2];lx,ly=lo
+                motion_history.observe(self.anchor_image[ly:ly+h,lx:lx+w])
+                motion_history.observe(end_image[ly:ly+h,lx:lx+w])
             for x,y,conf in candidates:
                 point=np.array([x,y],float)+lo
                 dist=float(np.linalg.norm(point-expected))
-                if conf<max(.08,float(detector.conf)) or dist>gate:continue
+                if conf<max(.06,float(detector.conf)) or dist>gate:continue
+                if motion_history.changed(crop,(x,y)) is False:continue
                 radius=next((r for sx,sy,r in sizes if abs(sx-x)<.01 and abs(sy-y)<.01),None)
                 anchors=[p.get('radius_px') for p in (start,end) if p.get('radius_px') is not None]
                 if radius is not None and anchors:
