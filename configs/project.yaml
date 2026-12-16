@@ -4,7 +4,7 @@
 # ============================================================
 
 cameras:
-  side:                      # camera góc thường
+  side: # camera góc thường
     view: side
     description: "Camera góc thường (bên hông / sau baseline) - dùng để bắt THỜI ĐIỂM bóng chạm đất"
 
@@ -21,15 +21,15 @@ paths:
 
 # ---------- 1. Trích frame từ video ----------
 extract:
-  stride: 6                  # lấy 1 frame mỗi N frame (video 60fps, stride 6 = 10 ảnh/giây)
-  max_frames: 0              # 0 = không giới hạn; >0 = tự tăng stride để mỗi video tối đa N ảnh
+  stride: 6 # lấy 1 frame mỗi N frame (video 60fps, stride 6 = 10 ảnh/giây)
+  max_frames: 0 # 0 = không giới hạn; >0 = tự tăng stride để mỗi video tối đa N ảnh
   jpg_quality: 95
-  skip_static: true          # bỏ frame gần giống frame trước (lúc nghỉ giữa các pha bóng)
+  skip_static: true # bỏ frame gần giống frame trước (lúc nghỉ giữa các pha bóng)
   motion_threshold: 0.5
 
 # ---------- 2. Gán nhãn ----------
 label:
-  box_px: 16                 # kích thước ô vuông bao quanh bóng khi click (pixel ảnh gốc)
+  box_px: 16 # kích thước ô vuông bao quanh bóng khi click (pixel ảnh gốc)
 
 # ---------- 3. Chuẩn bị dataset ----------
 dataset:
@@ -41,14 +41,14 @@ dataset:
 
 # ---------- 4. Train detector bóng ----------
 train:
-  base_model: yolo11m.pt     # yolo11n.pt (nhẹ) | yolo11s.pt | yolo11m.pt (nặng, chính xác hơn)
-  imgsz: 1536                # QUAN TRỌNG: bóng nhỏ -> dùng 1280 (hoặc 1536 nếu đủ VRAM)
+  base_model: yolo11m.pt # yolo11n.pt (nhẹ) | yolo11s.pt | yolo11m.pt (nặng, chính xác hơn)
+  imgsz: 1536 # QUAN TRỌNG: bóng nhỏ -> dùng 1280 (hoặc 1536 nếu đủ VRAM)
   epochs: 100
-  batch: 8                   # hết VRAM thì giảm 4 / 2, hoặc đặt -1 để tự chọn
+  batch: 8 # hết VRAM thì giảm 4 / 2, hoặc đặt -1 để tự chọn
   patience: 30
   workers: 4
-  device: ""                 # "" = tự chọn GPU nếu có; "cpu"; "0"; "0,1"
-  scale: 0.3                 # augment scale nhẹ (mặc định 0.5 làm bóng quá nhỏ)
+  device: "" # "" = tự chọn GPU nếu có; "cpu"; "0"; "0,1"
+  scale: 0.3 # augment scale nhẹ (mặc định 0.5 làm bóng quá nhỏ)
 
 # ---------- 5. Phân tích video (VAR) ----------
 analyze:
@@ -59,25 +59,25 @@ analyze:
     link_gap: 4
     sg_window: 7
   reuse_identical_frames: true # Tái dùng model khi ảnh giống hệt từng pixel; vẫn giữ đủ timestamp/khung
-  side_court_scope: near     # Side ưu tiên nửa sân gần
+  side_court_scope: near # Side ưu tiên nửa sân gần
   side_primary_view_only: true # Chỉ góc toàn cảnh chính từ cuối sân; bỏ cận cảnh/camera ngang lưới
-  auto_camera_view: false     # Side-only: không tự chuyển góc quay
+  auto_camera_view: false # Side-only: không tự chuyển góc quay
   verify_ground_contacts: true # Never promote a 2D turn alone to a ground-contact decision
   side_court_stabilize: true # Camera co dinh: khoa hinh hoc san, bo cap nhat nhay; held = review only
   court_background_hold: true # Giữ sân khi vạch bị che nếu điểm nền xác minh camera; dừng khi đổi cảnh/dịch lớn
   automatic_near_court: true # Side: đọc vạch sân, chỉ xét bóng chạm đất ở nửa sân gần camera
-  device: ""                # tự chọn GPU nếu CUDA dùng được; "cpu" để ép CPU
-  cpu_threads: 4            # tránh quá nhiều luồng CPU tranh tài nguyên
+  device: "" # tự chọn GPU nếu CUDA dùng được; "cpu" để ép CPU
+  cpu_threads: 4 # tránh quá nhiều luồng CPU tranh tài nguyên
   aicheckvar:
     still_objects: true # Loại logo/vật tĩnh lặp lại nhiều lần
-    fallback: true   # Dùng ONNX nếu thiếu trọng số .pt mặc định
-    court: true      # Chỉ khi mất sân và vạch sơn xác nhận
-    ball: true       # Chỉ khi mất bóng gần quỹ đạo đang theo dõi
-    pose: true       # Bổ sung người thiếu, giữ tracker chính
+    fallback: true # Dùng ONNX nếu thiếu trọng số .pt mặc định
+    court: true # Chỉ khi mất sân và vạch sơn xác nhận
+    ball: true # Chỉ khi mất bóng gần quỹ đạo đang theo dõi
+    pose: true # Bổ sung người thiếu, giữ tracker chính
     live_ball: false # Bật riêng nếu CPU đủ nhanh cho WebSocket
   side_ball_model: models/ball_side_primary.pt
   prefer_side_ball_model: false # chỉ bật nếu đã kiểm chứng model Side tốt hơn
-  ball_model: models/ball_candidate_v2.pt
+  ball_model: models/ball_1588_v1_candidate.pt
   allow_generic_ball_model: false # không tự động thay model bóng bằng COCO
   ball_background_filter: false # bật lại sau khi đo tỷ lệ mất detection
   ball_side_recovery: false # heuristic màu/chuyển động; tắt để chỉ dùng detection được model xác nhận
@@ -98,9 +98,9 @@ analyze:
   paddle_imgsz: 1280
   paddle_local_recovery: true # quét cận vùng người khi bóng tới gần nhưng hụt vợt
   paddle_conf: 0.35
-  pose_model: yolo11s-pose.pt       # đổi từ n -> s để bắt người ở xa và sau lưới chuẩn hơn
+  pose_model: yolo11s-pose.pt # đổi từ n -> s để bắt người ở xa và sau lưới chuẩn hơn
   pose_imgsz: 960
-  pose_conf: 0.5                    # tăng từ 0.4 -> 0.5 để giảm bắt nhầm người/vật ở nền
+  pose_conf: 0.5 # tăng từ 0.4 -> 0.5 để giảm bắt nhầm người/vật ở nền
   pose_stride: 6 # chỉ chạy nhận diện người mỗi 6 frame; bóng vẫn chạy mỗi frame
   rally_bounce_recovery: true # Cùng tiêu chí chạm sàn cho trong sân và vùng ngoài biên nhìn thấy được
   occluded_bounce_recovery: true # Web batch: fit cong qua tối đa 10 frame mất / 0.36s; giả thuyết nội bộ, không hiển thị kết quả thứ ba
@@ -128,54 +128,54 @@ analyze:
     person_model: yolo11s.pt # nhẹ hơn; người không phải mục tiêu chính
     person_imgsz: 640
     top_player_model: models/player_top_best.pt # model riêng đã train từ nhãn top được kiểm tra
-    top_imgsz: 640           # khớp kích thước train của model chuyên góc trên cao
-    player_conf: 0.15        # detection yếu chỉ nối với ID đã có
-    player_new_conf: 0.30    # ngưỡng tạo ID mới để hạn chế nhiễu
-    min_box_h: 12            # người ở góc trên cao có bbox thấp/rộng
-    max_missed: 30           # giữ ID qua khoảng hụt dài hơn khi bám được chuyển động
-    hold_missed: 2           # giữ vị trí cuối tối đa 2 lần quét khi optical flow hụt ngắn
-    topdown_tiles: false     # quét thêm 2 vùng chồng lấn để bắt người nhỏ (tốn thêm thời gian)
+    top_imgsz: 640 # khớp kích thước train của model chuyên góc trên cao
+    player_conf: 0.15 # detection yếu chỉ nối với ID đã có
+    player_new_conf: 0.30 # ngưỡng tạo ID mới để hạn chế nhiễu
+    min_box_h: 12 # người ở góc trên cao có bbox thấp/rộng
+    max_missed: 30 # giữ ID qua khoảng hụt dài hơn khi bám được chuyển động
+    hold_missed: 2 # giữ vị trí cuối tối đa 2 lần quét khi optical flow hụt ngắn
+    topdown_tiles: false # quét thêm 2 vùng chồng lấn để bắt người nhỏ (tốn thêm thời gian)
     background_recovery: false # tránh dùng chuyển động/bóng đổ làm nguồn khởi tạo người
   tracker:
-    gate_px: 80              # bán kính tại ảnh có cạnh dài 1280 px
+    gate_px: 80 # bán kính tại ảnh có cạnh dài 1280 px
     gate_reference_px: 1280
     prefer_motion_on_acquire: true # tránh lấy ngay điểm conf cao khi nhiều ứng viên
-    max_missed: 4            # V4: rời track sớm khi mất bóng
-    static_thresh: 25        # vị trí xuất hiện >N lần = vật đứng yên (logo, giày...) -> loại
-    q: 4.0                   # nhiễu quá trình (tăng nếu bóng đổi hướng gắt)
-    r: 2.0                   # nhiễu đo (pixel)
-    acquire_confirm: 2       # xác nhận chuyển động trước khi tạo track
-    acquire_min_conf: 0.10   # ngưỡng khởi tạo track
+    max_missed: 4 # V4: rời track sớm khi mất bóng
+    static_thresh: 25 # vị trí xuất hiện >N lần = vật đứng yên (logo, giày...) -> loại
+    q: 4.0 # nhiễu quá trình (tăng nếu bóng đổi hướng gắt)
+    r: 2.0 # nhiễu đo (pixel)
+    acquire_confirm: 2 # xác nhận chuyển động trước khi tạo track
+    acquire_min_conf: 0.10 # ngưỡng khởi tạo track
     min_candidate_conf: 0.05 # ngưỡng duy trì track
-    max_interp: 2            # ưu tiên hạn chế nội suy sai; không phải bằng chứng chạm sân
-    min_seg_len: 2           # V4: giữ đoạn đo ngắn; chưa xác nhận điểm chạm sân
-  video_bounce:             # Chỉ luồng offline python -m pickvar.video_bounce
-    quality_mode: true       # Đo ảnh chuyển động + fit cong + kiểm tra thân/tay; tốn thêm lượt đọc video
-    court_hold_s: 2.0        # Giữ sân khi hụt; trạng thái held cần review
-    adaptive_windows: true  # Thu một chân khi cửa sổ lớn hụt; cần >=7 điểm đồng thuận
-    leg_points: 4           # Consensus fit; mỗi chân cần >=3 detection đồng thuận
-    max_missing_frames: 4   # Tối đa 4 frame hụt giữa hai detection thật
+    max_interp: 2 # ưu tiên hạn chế nội suy sai; không phải bằng chứng chạm sân
+    min_seg_len: 2 # V4: giữ đoạn đo ngắn; chưa xác nhận điểm chạm sân
+  video_bounce: # Chỉ luồng offline python -m pickvar.video_bounce
+    quality_mode: true # Đo ảnh chuyển động + fit cong + kiểm tra thân/tay; tốn thêm lượt đọc video
+    court_hold_s: 2.0 # Giữ sân khi hụt; trạng thái held cần review
+    adaptive_windows: true # Thu một chân khi cửa sổ lớn hụt; cần >=7 điểm đồng thuận
+    leg_points: 4 # Consensus fit; mỗi chân cần >=3 detection đồng thuận
+    max_missing_frames: 4 # Tối đa 4 frame hụt giữa hai detection thật
   events:
     bounce_win: 3
-    bounce_min_vy: 1.5       # px/frame - vận tốc rơi tối thiểu để tính là bóng nảy (camera side)
+    bounce_min_vy: 1.5 # px/frame - vận tốc rơi tối thiểu để tính là bóng nảy (camera side)
     bounce_ratio: [0.2, 1.4] # |vy sau| / |vy trước| (hệ số nảy)
-    speed_drop_ratio: [0.45, 0.9]   # camera top: tốc độ sau/trước khi nảy
+    speed_drop_ratio: [0.45, 0.9] # camera top: tốc độ sau/trước khi nảy
     speed_drop_max_angle: 25
     hit_win: 3
-    hit_min_angle: 30        # độ - đổi hướng đột ngột
-    hit_accel_ratio: 1.6     # tốc độ sau/trước
-    hit_min_speed: 3.0       # px/frame
-    infer_unseen_hits: true  # Measured flight reversal + unique nearby player, even without a visible paddle.
+    hit_min_angle: 30 # độ - đổi hướng đột ngột
+    hit_accel_ratio: 1.6 # tốc độ sau/trước
+    hit_min_speed: 3.0 # px/frame
+    infer_unseen_hits: true # Measured flight reversal + unique nearby player, even without a visible paddle.
     hit_max_occlusion_s: 0.45 # Fit supported flight legs across brief ball loss; require stable owner on both sides.
-    hit_radius_scale: 0.45   # bán kính tìm cổ tay quanh bóng = scale * cạnh lớn bbox người
+    hit_radius_scale: 0.45 # bán kính tìm cổ tay quanh bóng = scale * cạnh lớn bbox người
   court:
-    strict_var: false          # true: withhold uncertified 2D line calls (review-only until 3D validation)
+    strict_var: false # true: withhold uncertified 2D line calls (review-only until 3D validation)
     max_calibration_rms_cm: 4.0 # ngưỡng kiểm tra nội bộ: fit mốc sai nhiều thì chưa ra IN/OUT
-    contact_radius_m: 0.02   # bán kính vết chạm của bóng trên sân (bóng liếm vạch vẫn tính IN)
-    close_band_m: 0.04       # |khoảng cách tới vạch| < ngưỡng này -> đánh dấu "sát vạch" cho trọng tài
-    foot_margin_m: 0.10      # nới vùng kitchen khi kiểm tra chân (bù mũi giày so với cổ chân)
+    contact_radius_m: 0.02 # bán kính vết chạm của bóng trên sân (bóng liếm vạch vẫn tính IN)
+    close_band_m: 0.04 # |khoảng cách tới vạch| < ngưỡng này -> đánh dấu "sát vạch" cho trọng tài
+    foot_margin_m: 0.10 # nới vùng kitchen khi kiểm tra chân (bù mũi giày so với cổ chân)
     rally_gap_s: 4.0
   fusion:
-    prefer: top              # lấy vị trí chạm đất từ camera top (ít méo phối cảnh); side dùng để bắt thời điểm
+    prefer: top # lấy vị trí chạm đất từ camera top (ít méo phối cảnh); side dùng để bắt thời điểm
     match_tol_s: 0.10
     agree_tol_m: 0.25
