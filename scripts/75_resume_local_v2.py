@@ -127,7 +127,7 @@ def reconstruct(root, work, config, original_run):
     return data
 
 
-def verify_checkpoint(ckpt, config):
+def verify_checkpoint(ckpt, config, expected_batch=None):
     args = ckpt.get("train_args")
     require(isinstance(args, dict), "Checkpoint thiếu train_args.")
     epoch = ckpt.get("epoch", -1)
@@ -135,14 +135,16 @@ def verify_checkpoint(ckpt, config):
             "Checkpoint đã hoàn thành hoặc không còn epoch để resume.")
     require(ckpt.get("optimizer") is not None,
             "last.pt đã bị strip optimizer; không thể resume chính xác.")
-    for key in ("epochs", "imgsz", "batch"):
+    for key in ("epochs", "imgsz"):
         require(args.get(key) == config[key], f"Checkpoint khác cấu hình {key}.")
+    require(args.get("batch") == (config["batch"] if expected_batch is None else expected_batch),
+            "Checkpoint khác batch đã lưu.")
     require(Path(str(args.get("data", ""))).parent.name == config["dataset_fingerprint"][:16],
             "Checkpoint không trỏ tới dataset V2 đã lưu.")
     return epoch
 
 
-def train_local(root, work, original_run, config, data):
+def train_local(root, work, original_run, config, data, batch):
     import torch
     import ultralytics
     from ultralytics import YOLO
@@ -159,15 +161,22 @@ def train_local(root, work, original_run, config, data):
     out = root / "local_runs/ball_1588_v2"
     marker = out / "resume_config.json"
     status = out / "status.json"
+    local_config = dict(config, local_batch=batch)
+    local_last = out / "weights/last.pt"
     if marker.exists():
-        require(read_json(marker) == config, "Thư mục resume local chứa cấu hình khác.")
+        saved = read_json(marker)
+        saved_batch = saved.get("local_batch", config["batch"])
+        require({k: v for k, v in saved.items() if k != "local_batch"} == config,
+                "Thư mục resume local chứa cấu hình khác.")
+        require(saved_batch == batch or not local_last.is_file(),
+                f"Run local đã có checkpoint batch={saved_batch}. Giữ --batch {saved_batch}.")
         if status.exists() and read_json(status).get("completed"):
             print(f"Run local đã hoàn thành: {out / 'weights/best.pt'}")
             return
     else:
         require(not out.exists() or not any(out.iterdir()), f"Thư mục local đã có dữ liệu: {out}")
         out.mkdir(parents=True, exist_ok=True)
-        atomic_json(marker, config)
+    atomic_json(marker, local_config)
 
     weights = out / "weights"
     local_last = weights / "last.pt"
@@ -175,7 +184,7 @@ def train_local(root, work, original_run, config, data):
     # Only use checkpoints from your own trusted training. Loading a PT file
     # requires Python pickle for Ultralytics model and optimizer objects.
     ckpt = torch.load(source, map_location="cpu", weights_only=False)
-    epoch = verify_checkpoint(ckpt, config)
+    epoch = verify_checkpoint(ckpt, config, batch if source == local_last else config["batch"])
 
     if source != local_last:
         atomic_copy(original_run / "best.pt", weights / "best.pt")
@@ -185,10 +194,11 @@ def train_local(root, work, original_run, config, data):
         require((weights / "best.pt").is_file(), "Run local thiếu best.pt.")
 
     # Colab paths do not exist locally. Change only filesystem locations on a
-    # separate resume copy; leave all learned weights and optimizer state intact.
+    # separate resume copy; preserve learned weights and optimizer state.
+    # A smaller physical batch is permitted by Ultralytics resume for low VRAM.
     ckpt["train_args"] = dict(
         ckpt["train_args"], data=str(data), project=str(out.parent),
-        name=out.name, save_dir=str(out), exist_ok=True, device=0,
+        name=out.name, save_dir=str(out), exist_ok=True, device=0, batch=batch,
     )
     relocated = work / "resume_local_input.pt"
     temp = relocated.with_suffix(".tmp")
@@ -205,11 +215,12 @@ def train_local(root, work, original_run, config, data):
                 f"Ultralytics chọn sai thư mục output: {trainer.save_dir}")
         require(trainer.start_epoch == epoch + 1,
                 f"Ultralytics không resume từ epoch mong đợi: {trainer.start_epoch}")
-        print(f"Tiếp tục từ epoch {epoch + 2}/{config['epochs']}", flush=True)
+        require(trainer.args.batch == batch, f"Ultralytics không dùng batch={batch}.")
+        print(f"Tiếp tục từ epoch {epoch + 2}/{config['epochs']} · batch={batch}", flush=True)
 
     model.add_callback("on_train_start", check_start)
     atomic_json(status, dict(completed=False))
-    model.train(resume=True, device=0, data=str(data))
+    model.train(resume=True, device=0, data=str(data), batch=batch)
     require((weights / "best.pt").is_file(), "Không tìm thấy best.pt sau train.")
     atomic_json(status, dict(completed=True))
     print(f"Hoàn thành. Ứng viên local: {weights / 'best.pt'}", flush=True)
@@ -222,6 +233,8 @@ def main():
                    help="Thư mục pickvar_1588 đã tải về từ Drive.")
     p.add_argument("--prepare-only", action="store_true",
                    help="Chỉ tái tạo dataset và kiểm tra fingerprint, chưa train.")
+    p.add_argument("--batch", type=int, choices=(1, 2), default=None,
+                   help="Batch local. Chọn 1 cho GPU 6GB; giữ imgsz gốc.")
     args = p.parse_args()
     root = args.root.expanduser().resolve()
     original_run = root / "runs/ball_1588_v2"
@@ -231,7 +244,10 @@ def main():
             "Run Colab đã hoàn thành; không resume tiếp.")
     for name in ("last.pt", "best.pt", "data_manifest.json"):
         require((original_run / name).is_file(), f"Thiếu {original_run / name}")
+    batch = config["batch"] if args.batch is None else args.batch
+    require(1 <= batch <= config["batch"], "Batch local không được lớn hơn batch Colab.")
     print(f"Ultralytics yêu cầu: {config['ultralytics']}", flush=True)
+    print(f"Batch Colab: {config['batch']} → batch local: {batch}; imgsz={config['imgsz']}", flush=True)
 
     # Catch missing package/GPU early, before re-decoding the long videos.
     import ultralytics
@@ -246,7 +262,7 @@ def main():
     if args.prepare_only:
         print("Dataset khớp. Chạy lại lệnh bỏ --prepare-only để train.", flush=True)
     else:
-        train_local(root, work, original_run, config, data)
+        train_local(root, work, original_run, config, data, batch)
 
 
 if __name__ == "__main__":
