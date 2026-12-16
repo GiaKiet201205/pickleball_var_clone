@@ -50,6 +50,8 @@ def main():
     parser.add_argument('--min-negatives', type=int, default=6, help='Supplement the uniform sample with reviewed no-ball images')
     parser.add_argument('--output', type=Path, default=Path('outputs/indoor_recovery/detector_baseline.json'))
     parser.add_argument('--device', default='cpu')
+    parser.add_argument('--stage', choices=['model', 'filtered'], default='model',
+                        help='model: model_candidates; filtered: candidates actually returned after static filtering')
     args = parser.parse_args()
     if args.samples_per_source < 1:parser.error('samples-per-source must be positive')
     if args.min_negatives < 0:parser.error('min-negatives must be nonnegative')
@@ -70,6 +72,11 @@ def main():
         note='Uniform deterministic sample of reviewed images. hard_train is training-domain data. '
              'validation is excluded from this fine-tune, but was used for prior model selection. '
              'Labels describe the main ball, not every neighboring-court ball. Not an independent final test.', models={})
+    if args.stage == 'filtered':
+        report['settings'].update(candidate_stage='post_static_filter',
+            still_objects=bool(cfg.get('aicheckvar', {}).get('still_objects', False)))
+        report['note'] += (' Filtered stage calls detector(frame), including configured static filtering. '
+                           'Sparse chronological labeled images are not a full-video tracker/event benchmark.')
     if args.output.exists():
         previous = json.loads(args.output.read_text())
         if previous['settings'] != report['settings']:
@@ -102,7 +109,7 @@ def main():
                 h, w = frame.shape[:2]
                 truth = [[float(p[1]) * w, float(p[2]) * h]
                          for line in label.read_text().splitlines() if (p := line.split())]
-                candidates = detector.model_candidates(frame)
+                candidates = detector(frame) if args.stage == 'filtered' else detector.model_candidates(frame)
                 rows.append(dict(image=str(image), width=w, height=h, truth=truth,
                     label_sha256=hashlib.sha256(label.read_bytes()).hexdigest(),
                     detection_stats=detector.last_detection_stats,
