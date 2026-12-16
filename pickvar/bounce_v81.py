@@ -633,11 +633,8 @@ def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,po
                 kwargs=dict(imgsz=960,conf=.5,verbose=False,classes=None,half=False,max_det=300)
                 if device is not None:kwargs["device"]=device
                 result=pose_model.predict(image,**kwargs)[0]
-                if result.keypoints is None or result.boxes is None or result.keypoints.conf is None:
-                    pose_cache[f]=[]
-                else:
-                    pose_cache[f]=list(zip(result.boxes.xyxy.cpu().numpy(),
-                      result.keypoints.xy.cpu().numpy(),result.keypoints.conf.cpu().numpy()))
+                from .contact_context import result_poses
+                pose_cache[f]=result_poses(result)
         finally:cap.release()
     support=turns+extra+[e for e in base if e.get("source")!="shadow_convergence"]
     def close(e,b):

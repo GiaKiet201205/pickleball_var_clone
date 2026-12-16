@@ -198,7 +198,7 @@ class Kalman2D:
 class BallTracker:
     """Gọi update(frame_idx, detections) cho từng frame. detections = [(cx, cy, conf), ...]."""
 
-    def __init__(self, gate_px=80, max_missed=10, static_thresh=25, q=4.0, r=2.0, cell=8, gate_reference_px=1280, prefer_motion_on_acquire=False, acquire_confirm=0, min_candidate_conf=0., acquire_min_conf=0., acquire_max_gap=1., **_):
+    def __init__(self, gate_px=80, max_missed=10, static_thresh=25, q=4.0, r=2.0, cell=8, gate_reference_px=1280, prefer_motion_on_acquire=False, acquire_confirm=0, min_candidate_conf=0., acquire_min_conf=0., acquire_max_gap=1., far_acquire=False, **_):
         self.gate_px, self.max_missed, self.static_thresh = gate_px, max_missed, static_thresh
         self.base_gate_px=float(gate_px);self.gate_reference_px=max(1.,float(gate_reference_px))
         self.prefer_motion_on_acquire=prefer_motion_on_acquire
@@ -212,6 +212,8 @@ class BallTracker:
             raise ValueError('Invalid experimental acquisition settings')
         self._pending=[];self._pending_frame=None
         self._court_hint=None
+        self._far_roi=None;self.far_acquire=bool(far_acquire)
+        self._frame_shape=None
         self.q, self.r, self.cell = q, r, cell
         self.kf: Kalman2D | None = None
         self.missed = 0
@@ -223,16 +225,31 @@ class BallTracker:
 
     def set_frame_size(self,width,height):
         self.gate_px=self.base_gate_px*max(.5,min(3.,max(width,height)/self.gate_reference_px))
+        self._frame_shape=(height,width)
 
     def set_court_hint(self,corners):
         self._court_hint=np.asarray(corners,dtype=np.float32) if corners is not None else None
+        if self.far_acquire and self._frame_shape is not None:
+            from .far_court_search import far_court_roi
+            self._far_roi=far_court_roi(self._frame_shape,corners)
+
+    def _in_far(self, point):
+        from .far_court_search import in_far_roi
+        return self.far_acquire and in_far_roi(point,self._far_roi)
+
+    def _keep_far_pending(self,f):
+        # A single missing observation can be bridged only when the pending
+        # detections belong to the distant search region.
+        return (self.far_acquire and self.acquire_confirm>=2 and self._pending_frame is not None
+                and 0 < f-self._pending_frame <= 1
+                and bool(self._pending) and all(self._in_far(p[-1]) for p in self._pending))
 
     def _start_confirmed_candidate(self, f, dets):
         """Opt-in moving tracklet acquisition, including singleton detections."""
         # Live frame timestamps are expressed in source-frame units, not
         # consecutive inference indices. Use the real interval for acquisition.
         gap=f-self._pending_frame if self._pending_frame is not None else 1.
-        if self._pending_frame is None or gap<=0 or gap>self.acquire_max_gap+1e-6:
+        if self._pending_frame is None or gap<=0 or gap>max(self.acquire_max_gap,2. if self.far_acquire else 1.)+1e-6:
             self._pending = []
         self._pending_frame = f
         scale = self.gate_px / max(1.0, self.base_gate_px)
@@ -245,7 +262,8 @@ class BallTracker:
                 elapsed=max(1e-6,f-prev[3])
                 dx, dy = (d[0]-prev[0])/elapsed, (d[1]-prev[1])/elapsed
                 speed = math.hypot(dx, dy)
-                if not 1.5*scale <= speed <= 2.0*self.gate_px:
+                far_path=self._in_far(d) and self._in_far(prev)
+                if (elapsed>self.acquire_max_gap+1e-6 and not far_path) or not (.65 if far_path else 1.5)*scale <= speed <= 2.0*self.gate_px:
                     continue
                 turn = 0.0
                 if len(path) >= 2:
@@ -256,13 +274,29 @@ class BallTracker:
                     if residual > max(12.0*scale, 1.5*math.hypot(vx, vy)):
                         continue
                     turn = residual / max(12.0*scale, speed+math.hypot(vx, vy))
-                trial = (path + (sample,))[-self.acquire_confirm:]
+                trial = (path + (sample,))[-max(self.acquire_confirm,3 if far_path else 0):]
                 quality = sum(p[2] for p in trial)/len(trial) - .25*turn
                 if (len(trial), quality) > (len(best), best_score):
                     best, best_score = trial, quality
             new.append(best)
         self._pending = new
-        confirmed = [p for p in new if len(p) >= self.acquire_confirm]
+        def qualifies(path):
+            if len(path)<self.acquire_confirm:return False
+            # Use three spatially consistent observations for weak or very
+            # slow far-side acquisition. A stationary logo/jitter cannot seed.
+            far_path=self._in_far(path[-1]) and all(self._in_far(p) for p in path)
+            if any(p[2]<self.acquire_min_conf for p in path) and not far_path:return False
+            if far_path:
+                xy=np.asarray([p[:2] for p in path])
+                steps=np.diff(xy,axis=0)
+                speeds=np.linalg.norm(steps,axis=1)/np.diff([p[3] for p in path])
+                if min(p[2] for p in path)<self.acquire_min_conf or min(speeds)<1.5*scale:
+                    if len(path)<max(3,self.acquire_confirm):return False
+                    length=float(np.linalg.norm(steps,axis=1).sum())
+                    travel=float(np.linalg.norm(xy[-1]-xy[0]))
+                    if travel<2.5*scale or travel<.8*length:return False
+            return True
+        confirmed = [p for p in new if qualifies(p)]
         if not confirmed:
             return None
         def score(path):
@@ -278,9 +312,9 @@ class BallTracker:
         # A stricter acquisition threshold must not discard weaker
         # measurements while an already-confirmed track is active.
         if self.acquire_min_conf:
-            dets=[d for d in dets if d[2] >= self.acquire_min_conf]
+            dets=[d for d in dets if d[2] >= self.acquire_min_conf or (self.acquire_confirm>=2 and self._in_far(d) and d[2]>=max(self.min_candidate_conf,.07))]
         if not dets:
-            if self.acquire_confirm:
+            if self.acquire_confirm and not self._keep_far_pending(f):
                 self._pending=[];self._pending_frame=None
             return None
         if self.acquire_confirm:
@@ -321,7 +355,7 @@ class BallTracker:
         dets=[d for d in dets if self._static[(int(d[0]//self.cell),int(d[1]//self.cell))]<=self.static_thresh]
         if self.kf is None:
             if not dets:
-                self._pending=[];self._pending_frame=None
+                if not self._keep_far_pending(f):self._pending=[];self._pending_frame=None
                 return None
             return self._start_candidate(f,dets)
         px, py = self.kf.predict(dt)

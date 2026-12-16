@@ -57,3 +57,43 @@ def test_no_merge_across_camera_scenes_or_distant_locations():
 def test_actual_video_pts_preserved():
     calls,_=reconcile_buffered_landings([settled(30.5)],[],30,{30:1.12,31:1.16})
     assert abs(calls[0]["ground_time"]-1.14)<1e-9
+
+
+def rejection(frame=30, scene=1, xy=(100.,200.), reason='low_racket_proximity'):
+    return dict(type='bounce',frame=frame,frame_exact=frame,image_xy=list(xy),
+                scene_id=scene,proposal_status='deferred',review_reason=reason)
+
+
+def test_explicit_racket_rejection_withdraws_only_matching_settled_call():
+    calls,audit=reconcile_buffered_landings([settled(),settled(33),settled(60,"OUT")],[],30,
+        rejected=[rejection(),rejection(60,reason='weak_shadow')])
+    assert [e['ground_frame'] for e in calls]==[33,60]
+    assert audit['withdrawn']==[dict(frame=30,time=1.,previous='IN',reason='low_racket_proximity')]
+    assert audit['preserved']==2
+
+
+def test_rejected_racket_in_other_scene_or_position_does_not_erase_bounce():
+    calls,audit=reconcile_buffered_landings([settled()],[],30,
+        rejected=[rejection(scene=2),rejection(xy=(300.,300.))])
+    assert len(calls)==1 and not audit['withdrawn']
+
+
+def test_matching_final_floor_evidence_wins_over_ambiguous_deferred_proposal():
+    calls,audit=reconcile_buffered_landings([settled()],[final()],30,rejected=[rejection()])
+    assert len(calls)==1 and audit['matched']==1 and not audit['withdrawn']
+
+
+def test_final_estimate_cannot_recreate_a_rejected_buffered_racket_contact():
+    calls,audit=reconcile_buffered_landings([], [final(),final(60)],30,
+        buffered_rejected=[rejection()])
+    assert [e['ground_frame'] for e in calls]==[60]
+    assert len(audit['blocked_final'])==1
+    calls,_=reconcile_buffered_landings([], [dict(final(),ground_contact='confirmed')],30,
+        buffered_rejected=[rejection()])
+    assert len(calls)==1
+
+
+def test_rejected_stroke_does_not_steal_the_timestamp_of_a_nearby_true_bounce():
+    calls,audit=reconcile_buffered_landings([settled()],[final(33)],30,rejected=[rejection()])
+    assert [e['ground_frame'] for e in calls]==[33]
+    assert audit['matched']==0 and len(audit['withdrawn'])==1

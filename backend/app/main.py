@@ -333,7 +333,7 @@ class LiveEventSummary:
         window = max(round(6*fps), round(3*fps)+2*guard)
         return guard, window
 
-    def update(self, raw, players, frame, fps, court, view, cfg, labels, tracked_frames, near_projections=None,analysis_spans=None,mode="doubles",frame_times=None,visual_samples=None,motion_samples=None,engine_candidates=None):
+    def update(self, raw, players, frame, fps, court, view, cfg, labels, tracked_frames, near_projections=None,analysis_spans=None,mode="doubles",frame_times=None,visual_samples=None,motion_samples=None,engine_candidates=None,contact_guard=None):
         tracker = cfg['analyze']['tracker']
         ball = finalize_track(raw, tracker['max_interp'], tracker['min_seg_len'])
         events = restrict_events_to_scenes(compute_events(ball, players, court, fps, view, cfg),analysis_spans)
@@ -362,6 +362,7 @@ class LiveEventSummary:
                 existing=[e for e in localized if e.get('verdict') in ('IN','OUT')]
                 classified={(e['frame'],e.get('source')):e for e in apply_court_bounds(existing,localized,near_projections,analysis_spans)}
                 events=[classified.get((e['frame'],e.get('source')),e) for e in events]
+        contact_context_events=events
         events=[e for e in events if e['type']=='bounce']
         if cfg['analyze']['court'].get('strict_var', False):
             from pickvar.adjudication import strict_candidate
@@ -387,6 +388,19 @@ class LiveEventSummary:
             engine_confirmed=engine_candidates is not None and event.get("ground_contact") in ("confirmed","estimated") and any(e.get("engine_status")=="confirmed" and e.get("type")=="bounce" and same_floor_contact(event,e,fps) for e in candidates)
             settled=event["frame_exact"]<=cutoff or engine_confirmed
             if settled and cfg['analyze'].get('buffered_verified_calls',False) and event['type']=='bounce':
+                # Geometry alone cannot distinguish a racket strike from a
+                # bounce. Run the same anatomical safeguards before any
+                # buffered IN/OUT is published, not only in the EOF pass.
+                if (contact_guard is not None and event.get('ground_contact') in ('confirmed','estimated')
+                        and event.get('verdict') in ('IN','OUT')):
+                    reason=contact_guard(event,players,ball,contact_context_events,analysis_spans)
+                    if reason:
+                        self.bounce_rejections[reason]+=1
+                        rejected=dict(event,ground_contact='rejected',ground_evidence=reason,proposal_status='deferred',review_reason=reason)
+                        rejected.pop('verdict',None);rejected.pop('spatial_verdict',None)
+                        rejected.pop('verified_boundary',None)
+                        self.settled_ground_candidates.append(rejected)
+                        continue
                 if event.get('ground_contact') in ('confirmed','estimated'):
                     if not any(same_floor_contact(event,old,fps) for old in self.settled_ground_candidates[-8:]):
                         self.settled_ground_candidates.append(dict(event))
@@ -624,6 +638,7 @@ def _run_analysis(
                     raw, observed_players, frame, fps, court, cfg['cameras'][video_meta.get('effective_camera',camera)]['view'],
                     cfg, label_history, tracked_frames, near_projections,analysis_spans,mode=mode,
                     visual_samples=visual_samples,motion_samples=motion_samples,
+                    contact_guard=video_meta.get("buffered_contact_guard") if buffered else None,
                 )
                 for player in summary_players:
                     player['team'] = _team_for_player(player['id'], mode)
@@ -696,11 +711,15 @@ def _run_analysis(
             if buffered:
                 from pickvar.buffered_landings import reconcile_buffered_landings
                 # Completion is not a reset of previously settled observations.
-                # V8.2 can add or explicitly correct a matched call, but absence
-                # from its more selective list does not erase a valid call.
+                # V8.2 can explicitly correct or withdraw a call when a
+                # matching contact was rejected as racket/volley. Mere
+                # absence from the final list does not erase a valid call.
                 frame_times={a['frame']:a['time'] for a in annotations}
                 landing_estimates,landing_audit=reconcile_buffered_landings(
-                    live_counts.event_log,landing_estimates,result['meta']['fps'],frame_times)
+                    live_counts.event_log,landing_estimates,result['meta']['fps'],frame_times,
+                    rejected=result.get('bounce_v81',{}).get('deferred',()),
+                    buffered_rejected=[e for e in live_counts.settled_ground_candidates if e.get('ground_contact')=='rejected'],
+                    image_scale=max(result['meta']['width'],result['meta']['height'])/1280.)
                 result['meta']['landing_reconciliation']=landing_audit
                 print("[VAR] buffered landing reconciliation:",landing_audit,flush=True)
                 result['meta']['verified_buffered_calls']=True

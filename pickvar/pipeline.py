@@ -157,7 +157,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     if acfg.get('ball_background_filter', True):
         detector.prepare_video(video, max_frames=max_frames)
     check()
-    tracker = BallTracker(**acfg["tracker"])
+    tracker = BallTracker(**dict(acfg["tracker"],far_acquire=fast_buffer and acfg.get("buffered_far_roi",True)))
     tracker.set_frame_size(info["width"],info["height"])
     pose = PoseTracker(
         acfg["pose_model"], acfg["pose_imgsz"], acfg["pose_conf"], device,
@@ -240,6 +240,11 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         gap_recovery=BounceGapRecovery(fps)
     # Only a handful of recently predicted observations can be replaced.
     recent_raw_indices={}
+    contact_guard=None
+    if fast_buffer and view=='side' and pose is not None and acfg.get('buffered_contact_pose',True):
+        from .buffered_contact_guard import BufferedContactGuard
+        contact_guard=BufferedContactGuard(video,pose.pose_model,fps,info['width'],info['height'],
+            device=device,imgsz=acfg.get('buffered_contact_pose_imgsz',960),check=check)
     try:
         while f < n:
             check()
@@ -401,6 +406,8 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                         observations[k+"_frames"]+=int(stats.get(k,0)>0)
                         observations[k]+=int(stats.get(k,0))
                     observations["tiled_frames"]+=int(stats.get("tiled",False))
+                    observations["far_roi_frames"]+=int(stats.get("far_roi",False))
+                    observations["far_roi_candidates"]+=int(stats.get("far_roi_candidates",0))
                     observations["static_removed_candidates"]+=int(stats.get("removed_static",0))
                 observations["inference_frames"]+=1
                 if not fast_buffer and (acfg.get('ball_local_recovery', True) or acfg.get('ball_model_roi_recovery',False)):
@@ -501,6 +508,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 if fast_buffer:
                     info['sequential_timing']=dict(timing,paint=timing.get('near_paint',0.))
                     info['sequential_court_checks']={k:observations[k] for k in ('court_local_checks','court_full_checks')}
+                    info['buffered_contact_guard']=contact_guard
                 on_frame(f, o, persons, fps, info, H, frame)
                 timing['live_updates'] += time.perf_counter()-tick
             if progress and f % 10 == 0:
@@ -508,6 +516,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
             f += 1
     finally:
         cap.release()
+        if contact_guard is not None:contact_guard.close()
     check()
 
     v2_events, v2_display = [], []

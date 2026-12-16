@@ -28,6 +28,20 @@ Chọn video, kiểm tra hình sân, quỹ đạo bóng và các điểm nảy. 
 
 Luồng trực tiếp tách xử lý bóng và cảnh thành hai worker: bóng trả kết quả ngay sau detector/tracker; sân, pose và điểm chạm chạy từ frame mới nhất ở tối đa 10 Hz. Snapshot/heatmap gửi tối đa 1 Hz, bảng bên phải cập nhật tối đa 5 Hz. Overlay bám pixel của frame đang phát và ghép patch theo timestamp/epoch. Sân đã khóa được kiểm tra lại độ khít vạch mỗi khoảng 0,75 giây, chỉ cập nhật khi có cải thiện và chuyển góc mượt trong 250 ms. Xem [chi tiết và giới hạn kiểm chứng](docs/live_alignment.md).
 
+### Sequential VAR: sân xa và xác minh tiếp xúc
+
+- Khi mất track, ưu tiên ROI nửa sân xa từ polygon sân (có khoảng không phía trên, vùng ngoài biên), rồi xen kẽ vùng quét khác. Giữ quét toàn ảnh và tối đa hai lượt YOLO mỗi frame. `buffered_far_roi_imgsz: 960` chỉ tăng chi tiết vùng cần thiết; model ONNX cố định 640 vẫn hưởng lợi từ crop nguồn.
+- Điểm yếu ở sân xa chỉ được khởi tạo khi có ba quan sát chuyển động nhất quán; không biến nội suy thành detection. Sân gần giữ ngưỡng khởi tạo cũ.
+- Trước khi công bố IN/OUT cho một ứng viên đã ổn định, kiểm tra pose đúng frame tiếp xúc, thêm hai frame lân cận khi gần người; không loại bóng chỉ vì gần chân hoặc nằm trong bbox. Không nhận diện vợt độc lập nếu thiếu model/weights.
+- Sau V8.2, chỉ thu hồi điểm đã công bố khi có lý do chạm tay/vợt rõ ràng khớp cảnh, vị trí và thời điểm. Không xóa chỉ vì lần phân tích cuối bỏ sót. Kết quả `landing_reconciliation.withdrawn` và `blocked_final` ghi chẩn đoán các lần thu hồi/chặn.
+- Xem `contact_observations.far_roi_frames`, `far_roi_candidates` và log `bounce_rejections` để so sánh trước/sau. Đây là số ứng viên/quan sát chứ không phải recall thật; cần đối chiếu với các điểm bóng và điểm chạm đã gắn nhãn.
+
+Kiểm thử hồi quy không yêu cầu weights:
+
+```bash
+python -m pytest tests/test_sequential_far_contact.py tests/test_buffered_landings.py tests/test_low_paddle_guard.py
+```
+
 ## Chia sẻ link cho người khác (Linux)
 
 Từ thư mục repo, chạy:

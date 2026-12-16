@@ -2,7 +2,7 @@
 
 The final pass may omit a previously published, evidence-backed bounce.
 Omission is not a contradictory observation. Preserve the settled call,
-merge matching final evidence, and record explicit corrections.
+merge matching final evidence, and record explicit corrections or racket vetoes.
 """
 import math
 
@@ -89,15 +89,51 @@ def _distance(a,b,fps):
     return dt/limit+dist/gate
 
 
-def reconcile_buffered_landings(settled, final, fps, frame_times=None):
+def _racket_rejection(a, rejected, fps, scale):
+    # Keep this stricter than the ordinary matching gate: a real bounce
+    # immediately before a low volley must not be withdrawn as that volley.
+    from .buffered_contact_guard import explicit_racket_reason
+    if (rejected.get('proposal_status')!='deferred'
+            or not explicit_racket_reason(rejected.get('review_reason'))
+            or a.get('scene_id')!=rejected.get('scene_id')):
+        return False
+    f, xy = _impact_frame(rejected), _point(rejected)
+    if f is None or xy is None:
+        return False
+    return (abs(_impact_frame(a)-f)<=max(1.,fps*.033)
+            and math.dist(_point(a),xy)<=max(6.,15.*scale))
+
+
+def reconcile_buffered_landings(settled, final, fps, frame_times=None, *,
+                                rejected=(), buffered_rejected=(), image_scale=1.):
     fps=max(1.,float(fps))
     frame_times=frame_times or {}
     published=[_normalize(e,fps,frame_times,'settled_buffer') for e in settled if _eligible(e,True)]
-    reviewed=[_normalize(e,fps,frame_times,'final_paint') for e in final if _eligible(e,False)]
+    reviewed=[]
+    blocked_final=[]
+    for e in final:
+        if not _eligible(e,False):
+            continue
+        normalized=_normalize(e,fps,frame_times,'final_paint')
+        # A previously inspected racket contact must not be recreated just
+        # because the paint/localization stage finds an in-court pixel.
+        # Independent confirmed ground evidence can supersede a pose veto.
+        veto=next((b for b in buffered_rejected if _racket_rejection(normalized,b,fps,image_scale)),None)
+        if veto is not None and e.get('ground_contact')!='confirmed':
+            blocked_final.append(dict(frame=normalized['ground_frame'],time=normalized['ground_time'],reason=veto['review_reason']))
+        else:
+            reviewed.append(normalized)
     # One-to-one association, with both space and impact time and the scene.
+    vetoes={i:e for i,a in enumerate(published)
+            if (e:=next((q for q in rejected if _racket_rejection(a,q,fps,image_scale)),None)) is not None}
     pairs=[]
     for i,a in enumerate(published):
         for j,b in enumerate(reviewed):
+            # A loose floor association can match a different, real bounce
+            # just after a rejected stroke. Do not move that bounce back in
+            # time to the racket event.
+            if i in vetoes and not _racket_rejection(b,vetoes[i],fps,image_scale):
+                continue
             score=_distance(a,b,fps)
             if score is not None:
                 pairs.append((score,i,j))
@@ -108,15 +144,25 @@ def reconcile_buffered_landings(settled, final, fps, frame_times=None):
             used.add(j)
     result=[]
     corrections=[]
+    withdrawals=[]
     for i,a in enumerate(published):
         if i not in matched:
-            result.append(a)
+            veto=vetoes.get(i)
+            if veto is not None:
+                withdrawals.append(dict(frame=a['ground_frame'],time=a['ground_time'],
+                                        previous=a['verdict'],reason=veto['review_reason']))
+            else:
+                result.append(a)
             continue
         b=reviewed[matched[i]]
         if a['verdict']!=b['verdict']:
             corrections.append(dict(frame=a['ground_frame'],time=a['ground_time'],
                                     previous=a['verdict'],corrected=b['verdict']))
             result.append(dict(b,publication_source='final_correction'))
+        elif i in vetoes:
+            # A retained, tightly matching final observation is stronger than
+            # omission, but never restore the suspect early display clock.
+            result.append(dict(b,publication_source='final_paint'))
         else:
             # Preserve the original display clock; use final paint evidence.
             result.append(dict(b,ground_frame=a['ground_frame'],ground_time=a['ground_time'],
@@ -126,6 +172,6 @@ def reconcile_buffered_landings(settled, final, fps, frame_times=None):
             result.append(b)
     result.sort(key=lambda e:(e['ground_time'],e['frame']))
     audit=dict(settled=len(published),final=len(reviewed),matched=len(matched),
-               preserved=len(published)-len(matched),added=len(reviewed)-len(used),
-               corrections=corrections,published=len(result))
+               preserved=len(published)-len(matched)-len(withdrawals),added=len(reviewed)-len(used),
+               corrections=corrections,withdrawn=withdrawals,blocked_final=blocked_final,published=len(result))
     return result,audit

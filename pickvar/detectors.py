@@ -168,6 +168,8 @@ class BallDetector:
         self.tile_trigger_conf = float(cfg.get('ball_tile_trigger_conf', .45))
         self.tile_overlap = min(.45,max(0.,float(cfg.get('ball_tile_overlap', .20))))
         self.model_roi_only=bool(cfg.get('ball_model_roi_recovery',False))
+        self.buffered_far_roi=bool(cfg.get('buffered_far_roi',True))
+        self.buffered_far_roi_imgsz=max(640,int(cfg.get('buffered_far_roi_imgsz',960)))
 
     def _tile_candidates(self, frame):
         """Four overlapping crops, remapped into original image coordinates."""
@@ -282,48 +284,66 @@ class BallDetector:
 
     def buffered_frame(self,frame,tracker,force_full=False,corners=None):
         """ROI first, periodic global reacquisition, at most two YOLO calls.
-        Keep raw candidates in original source pixels for V8.2 final review.
+
+        The far search is court-aligned and keeps original source pixels.
+        A global pass remains available for high lobs, near-side and OUT balls.
         """
         import numpy as np
+        from .far_court_search import far_court_roi,in_far_roi
         h,w=frame.shape[:2]
-        local=[];sizes=[];full=[];extra=[];used_local=False
-        if not force_full and tracker.kf is not None and tracker.missed<=4:
+        far_roi=far_court_roi(frame.shape,corners) if getattr(self,'buffered_far_roi',True) else None
+        far_imgsz=getattr(self,'buffered_far_roi_imgsz',960)
+        local=[];sizes=[];full=[];extra=[];used_local=False;used_far=False
+        centre=None
+        if tracker.kf is not None:
             velocity=np.asarray(tracker.kf.s[2:])*getattr(tracker,'current_dt',1.)
             centre=np.asarray(tracker.kf.s[:2])+velocity
+        far=in_far_roi(centre,far_roi)
+        if not force_full and centre is not None and tracker.missed<=4:
             critical=tracker.missed>0 or velocity[1]>max(.7,np.linalg.norm(velocity)*.12)
             radius=min(240.,max(76.,66.+1.7*np.linalg.norm(velocity)+18*tracker.missed))
             lo=np.maximum(0,np.floor(centre-radius).astype(int))
             hi=np.minimum([w,h],np.ceil(centre+radius).astype(int))
             if np.all(hi-lo>=24):
                 used_local=True
-                far=corners is not None and centre[1]<float(np.mean(np.asarray(corners)[:,1]))
-                local=[(float(x+lo[0]),float(y+lo[1]),c) for x,y,c in self._predict(frame[lo[1]:hi[1],lo[0]:hi[0]],768 if critical and far else 640 if far or critical else 512)]
+                size=far_imgsz if far and critical else max(768,far_imgsz//2) if far else 640 if critical else 512
+                local=[(float(x+lo[0]),float(y+lo[1]),c) for x,y,c in self._predict(frame[lo[1]:hi[1],lo[0]:hi[0]],size)]
                 sizes=[(x+lo[0],y+lo[1],r) for x,y,r in self._last_sizes]
                 gate=max(20.,min(radius,tracker.gate_px+np.linalg.norm(velocity)))
                 supported=sorted((p for p in self._filter_static(frame,local) if p[2]>=max(.15,self.conf) and np.linalg.norm(np.asarray(p[:2])-centre)<=gate),key=lambda p:p[2],reverse=True)
                 if supported and (len(supported)==1 or supported[0][2]-supported[1][2]>=.12):
                     self._frame_sizes=sizes
-                    self.live_ball_path='measured_crop'
-                    self.last_detection_stats=dict(full_candidates=0,tile_candidates=0,tiled=False,raw_candidates=len(local),filtered_candidates=len(supported),removed_static=0)
+                    self.live_ball_path='far_measured_crop' if far else 'measured_crop'
+                    self.last_detection_stats=dict(full_candidates=0,tile_candidates=0,tiled=False,raw_candidates=len(local),filtered_candidates=len(supported),removed_static=0,far_roi=far,far_roi_candidates=len(supported) if far else 0)
                     return supported
         full=self._global_candidates(frame)
         sizes.extend(self._last_sizes)
-        # On weak global frames, spend the remaining one pass searching an
-        # overlapping high-detail tile. Include the far side twice as often.
-        if not used_local and self.tiles_enabled and max((p[2] for p in full),default=0.)<self.tile_trigger_conf:
-            tw=min(w,max(32,round(w*(.5+self.tile_overlap/2))))
-            th=min(h,max(32,round(h*(.5+self.tile_overlap/2))))
-            if tw<w or th<h:
-                order=((0,0),(w-tw,0),(0,h-th),(w-tw,0),(0,0),(w-tw,h-th))
-                step=getattr(self,'_buffered_tile_step',0);self._buffered_tile_step=step+1
-                x,y=order[step%len(order)]
-                extra=[(float(px+x),float(py+y),c) for px,py,c in self._predict(frame[y:y+th,x:x+tw],self.tile_imgsz)]
+        # Keep the two-call budget. When acquisition is lost, scan the
+        # distant court in consecutive pairs, even if a global distractor
+        # has high confidence. Every third search still explores other tiles.
+        if not used_local and self.tiles_enabled:
+            step=getattr(self,'_buffered_tile_step',0)
+            self._buffered_tile_step=step+1
+            weak=max((p[2] for p in full),default=0.)<self.tile_trigger_conf
+            searching=centre is None or tracker.missed>0
+            if far_roi is not None and (far or (searching and step%3!=2)):
+                x,y,x2,y2=far_roi
+                extra=[(float(px+x),float(py+y),c) for px,py,c in self._predict(frame[y:y2,x:x2],far_imgsz)]
                 sizes.extend((px+x,py+y,r) for px,py,r in self._last_sizes)
+                used_far=True
+            elif weak:
+                tw=min(w,max(32,round(w*(.5+self.tile_overlap/2))))
+                th=min(h,max(32,round(h*(.5+self.tile_overlap/2))))
+                if tw<w or th<h:
+                    order=((0,0),(w-tw,0),(0,h-th),(w-tw,0),(0,0),(w-tw,h-th))
+                    x,y=order[step%len(order)]
+                    extra=[(float(px+x),float(py+y),c) for px,py,c in self._predict(frame[y:y+th,x:x+tw],self.tile_imgsz)]
+                    sizes.extend((px+x,py+y,r) for px,py,r in self._last_sizes)
         self._frame_sizes=sizes
         raw=self._deduplicate(local+full+extra)
         points=self._filter_static(frame,raw)
-        self.live_ball_path='full_frame'
-        self.last_detection_stats=dict(full_candidates=len(full),tile_candidates=len(extra),tiled=bool(extra),raw_candidates=len(raw),filtered_candidates=len(points),removed_static=len(raw)-len(points))
+        self.live_ball_path='far_search' if used_far else 'full_frame'
+        self.last_detection_stats=dict(full_candidates=len(full),tile_candidates=len(extra),tiled=bool(extra),raw_candidates=len(raw),filtered_candidates=len(points),removed_static=len(raw)-len(points),far_roi=used_far or (used_local and far),far_roi_candidates=len(extra) if used_far else len(local) if used_local and far else 0)
         return points
 
     def realtime_frame(self, frame, tracker, force_full=False):
