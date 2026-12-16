@@ -240,9 +240,10 @@ class BallTracker:
     def _keep_far_pending(self,f):
         # A single missing observation can be bridged only when the pending
         # detections belong to the distant search region.
-        return (self.far_acquire and self.acquire_confirm>=2 and self._pending_frame is not None
-                and 0 < f-self._pending_frame <= 1
-                and bool(self._pending) and all(self._in_far(p[-1]) for p in self._pending))
+        if not (self.far_acquire and self.acquire_confirm>=2 and self._pending_frame is not None and 0 < f-self._pending_frame <= 1):
+            return False
+        self._pending=[p for p in self._pending if self._in_far(p[-1])]
+        return bool(self._pending)
 
     def _start_confirmed_candidate(self, f, dets):
         """Opt-in moving tracklet acquisition, including singleton detections."""
@@ -312,7 +313,7 @@ class BallTracker:
         # A stricter acquisition threshold must not discard weaker
         # measurements while an already-confirmed track is active.
         if self.acquire_min_conf:
-            dets=[d for d in dets if d[2] >= self.acquire_min_conf or (self.acquire_confirm>=2 and self._in_far(d) and d[2]>=max(self.min_candidate_conf,.07))]
+            dets=[d for d in dets if d[2] >= self.acquire_min_conf or (self.acquire_confirm>=2 and self._in_far(d) and d[2]>=max(self.min_candidate_conf,.05))]
         if not dets:
             if self.acquire_confirm and not self._keep_far_pending(f):
                 self._pending=[];self._pending_frame=None

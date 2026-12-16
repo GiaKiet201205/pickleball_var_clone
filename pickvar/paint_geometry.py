@@ -572,6 +572,18 @@ def estimate_retained_geometry(video,events,proxies,snapshots,meta,check=None,ba
                     row_data,row_projection,row_frame=fresh_data,fresh_projection,f
             result=classify_point(row_data,point,bands[1]+extra,scale,valid=row_projection is not None)
             sensitivity={str(b):classify_point(row_data,point,b+extra,scale,valid=row_projection is not None)["geometric_status"] for b in bands}
+            # Recheck the actual contact proxy too: a late paint refinement
+            # cannot transform an airborne/poster point into a floor landing.
+            from .bounce_v81 import above_visible_floor
+            floor_snapshot=base_projection or row_projection
+            if floor_snapshot is not None:
+                floor_snapshot=dict(floor_snapshot,orientation=floor_snapshot.get("orientation","baseline"))
+            if (above_visible_floor(floor_snapshot,point,scale) or
+                    above_visible_floor(floor_snapshot,e.get("image_xy"),scale)):
+                rows.append(dict(frame=f,source=e["source"],snapshot_frame=row_frame,
+                    contact=None,proxy_status="rejected",geometry=dict(geometric_status="UNKNOWN",reason="above_floor_limit"),
+                    sensitivity={str(b):"UNKNOWN" for b in bands},estimated=True,review_only=True))
+                continue
             code=stable_binary_code("retained",result["geometric_status"],sensitivity)
             original=None
             if code is None and result["geometric_status"] in ("IN","OUT","CLOSE"):

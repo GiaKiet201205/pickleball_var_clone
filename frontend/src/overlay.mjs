@@ -4,8 +4,7 @@ function isTrailPoint(item) {
 }
 
 export function ballRingRadius(radiusPx,fit,ratio=1) {
-  const radius=Number.isFinite(radiusPx) && radiusPx>0 ? radiusPx*fit+.5*ratio : 2.5*ratio;
-  return Math.max(1.5*ratio,Math.min(5*ratio,radius));
+  return Number.isFinite(radiusPx) && radiusPx>0 && fit>0 ? radiusPx*fit+.5*ratio : null;
 }
 
 export function defaultInCalls(calls, markers) {
@@ -99,6 +98,22 @@ export function annotationAt(annotations, time) {
   // A missing interval must not leave an old ring on screen.
   if (time - selected.time >= duration + .002) return null;
   return selected;
+}
+
+// requestVideoFrameCallback gives the presented frame PTS. Allow small
+// decoder rounding error, but never reuse a preceding measurement or draw
+// an interpolated/predicted point as a ring on a different frame.
+export function presentedBallAt(annotations,time) {
+  if(!annotations.length || !Number.isFinite(time))return null;
+  let lo=0,hi=annotations.length;
+  while(lo<hi){const mid=(lo+hi)>>>1;if(annotations[mid].time<time)lo=mid+1;else hi=mid;}
+  const candidates=[annotations[lo-1],annotations[lo]].filter(Boolean);
+  candidates.sort((a,b)=>Math.abs(a.time-time)-Math.abs(b.time-time));
+  const a=candidates[0];
+  if(!a || Math.abs(a.time-time)>.45/(a.fps || 30) ||
+     a.primary_view?.accepted===false && !a.ball_independent ||
+     (a.ball_state!=='det' && a.ball_ring_source!=='verified_pixels') || !(a.ball_ring || a.ball))return null;
+  return a;
 }
 
 // Only measured history from this rally; seeking and missing detections cannot

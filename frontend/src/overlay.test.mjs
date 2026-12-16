@@ -180,12 +180,12 @@ test('localized review contacts default to IN without replacing an OUT',async()=
  assert.equal(marker.verdict,undefined);
 });
 
-test('small ball ring follows source dimensions and stays small on high DPI',async()=>{
+test('ball ring follows measured source dimensions with no arbitrary cap or fallback',async()=>{
  const {ballRingRadius}=await import('./overlay.mjs');
  assert.equal(ballRingRadius(4,.5,1),2.5);
- assert.equal(ballRingRadius(50,1,1),5);
- assert.equal(ballRingRadius(null,1,2),5);
- assert.equal(ballRingRadius(.1,.1,1),1.5);
+ assert.equal(ballRingRadius(50,1,1),50.5);
+ assert.equal(ballRingRadius(null,1,2),null);
+ assert.equal(ballRingRadius(.1,.1,1),.51);
 });
 
 test('only bracketed interpolation joins a short measured trail',()=>{
@@ -279,4 +279,14 @@ test('one missed player sample is bridged only by the same measured track',async
  assert.deepEqual(peopleAnnotationAt([a,missing,b],.15).players[0].bbox,[15,0,35,40]);
  assert.deepEqual(peopleAnnotationAt([a,missing],.15).players,[]);
  assert.deepEqual(peopleAnnotationAt([a,missing,{...b,players:[{...p,track_id:9}]}],.15).players,[]);
+});
+
+test('presented ring matches the actual source frame, including decoder rounding',async()=>{
+ const {presentedBallAt}=await import('./overlay.mjs');
+ const frames=[0,1,2,3].map(f=>({frame:f,time:f/60+.0002,fps:60,ball:[f*25,10],ball_state:'det',ball_radius_px:4}));
+ assert.equal(presentedBallAt(frames,1/60).frame,1);
+ assert.equal(presentedBallAt([frames[0],frames[2]],1/60),null);
+ assert.equal(presentedBallAt([{...frames[1],ball_state:'interp'}],1/60),null);
+ assert.equal(presentedBallAt([{...frames[1],ball_state:'interp',ball_ring:[25,10],ball_ring_source:'verified_pixels'}],1/60).frame,1);
+ assert.equal(presentedBallAt([{...frames[1],primary_view:{accepted:false}}],1/60),null);
 });

@@ -159,9 +159,10 @@ def pose_evidence(point,box,kpts,conf):
 
 
 def floor_limit(snapshot,xy,runoff,scale):
-    if snapshot is None or snapshot.get("orientation")!="baseline":return None
+    if snapshot is None or snapshot.get("orientation")!="baseline" or snapshot.get("H") is None:return None
     if snapshot.get("geometry_held") and not snapshot.get("paint_rechecked"):return None
-    H=CourtHomography(snapshot["H"])
+    try:H=CourtHomography(snapshot["H"])
+    except (ValueError,np.linalg.LinAlgError):return None
     # Compare against an extended far baseline, NOT the actual boundary.
     # Require a sensible perspective projection before applying a veto.
     pts=np.asarray(H.court_to_image([[0,0],[COURT_W,0],[0,COURT_L],[COURT_W,COURT_L],
@@ -175,9 +176,24 @@ def floor_limit(snapshot,xy,runoff,scale):
     if abs(edge[1,1]-edge[0,1])>dx*.3:return None
     # Avoid extrapolating this local geometry to the sides of the image.
     x,y=xy
-    if not far[0,0]-30*scale<=x<=far[1,0]+30*scale:return None
+    # Evaluate the adjacent runoff too, not just between the sidelines.
+    lateral=max(30*scale,.50*(far[1,0]-far[0,0]))
+    if not far[0,0]-lateral<=x<=far[1,0]+lateral:return None
     edge_y=edge[0,1]+(x-edge[0,0])*(edge[1,1]-edge[0,1])/dx
     return float(y-edge_y)
+
+
+def above_visible_floor(snapshot, xy, scale=1., runoff=3.):
+    """Conservative rear-floor envelope for baseline views.
+
+    The runoff is an explicit maximum plausible depth, not a detected wall.
+    A point above the projected edge cannot establish a floor call. Keep
+    near-baseline OUTs and legitimate rear-apron landings eligible.
+    """
+    if xy is None or np.shape(xy)!=(2,) or not np.isfinite(xy).all():
+        return False
+    distance=floor_limit(snapshot,xy,runoff,scale)
+    return distance is not None and distance < -max(3.,4.*scale)
 
 
 def duplicate_sparse(e,base,raw,scale):
@@ -644,8 +660,7 @@ def analyze_candidates(video,events,ball,raw,spans,snapshots,fps,width,height,po
         if id(e) in dup:return "duplicate_sparse"
         point=e.get("image_xy")
         if point is not None:
-            distance=floor_limit(snapshots.get(e["frame"]),point,5.,scale)
-            if distance is not None and distance< -12*scale:return "above_floor_limit"
+            if above_visible_floor(snapshots.get(e["frame"]),point,scale):return "above_floor_limit"
         if e.get("source")=="shadow_convergence":
             status,_=shadow_motion_check(e,track,scale,fps)
             if status=="weak_shadow" and not any(close(e,b) for b in support):return "weak_shadow"

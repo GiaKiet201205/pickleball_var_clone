@@ -97,3 +97,18 @@ def test_rejected_stroke_does_not_steal_the_timestamp_of_a_nearby_true_bounce():
     calls,audit=reconcile_buffered_landings([settled()],[final(33)],30,rejected=[rejection()])
     assert [e['ground_frame'] for e in calls]==[33]
     assert audit['matched']==0 and len(audit['withdrawn'])==1
+
+
+def test_poster_floor_veto_cannot_be_restored_by_final_estimate():
+    bad=rejection(reason='above_floor_limit')
+    calls,audit=reconcile_buffered_landings([settled(verdict='OUT')],[],30,rejected=[bad])
+    assert not calls and audit['withdrawn'][0]['reason']=='above_floor_limit'
+    calls,audit=reconcile_buffered_landings([], [dict(final(verdict='OUT'),ground_contact='confirmed')],30,
+        buffered_rejected=[bad])
+    assert not calls and audit['blocked_final']
+
+
+def test_poster_veto_from_final_stage_beats_its_matching_paint_estimate():
+    calls,audit=reconcile_buffered_landings([settled(verdict='OUT')],[final(verdict='OUT')],30,
+        rejected=[rejection(reason='above_floor_limit')])
+    assert not calls and audit['blocked_final'] and audit['withdrawn']

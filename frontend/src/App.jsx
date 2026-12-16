@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { analysisClientId,nextAnalysisSequence } from "./analysisSession.mjs";
 import { PixelBallTrail } from "./pixelBallTrail.mjs";
-import { annotationAt, bufferedCourtAt, currentLiveBall, ballTrail, peopleAnnotationAt, courtAnnotationAt, stampEventArrivals, visibleLineCall, liveLandingDisplays, mergeLandingDisplays, isBinaryLandingCall, landingCallLabel, ballRingRadius, resultLandingCalls } from "./overlay.mjs";
+import { annotationAt, presentedBallAt, bufferedCourtAt, currentLiveBall, ballTrail, peopleAnnotationAt, courtAnnotationAt, stampEventArrivals, visibleLineCall, liveLandingDisplays, mergeLandingDisplays, isBinaryLandingCall, landingCallLabel, ballRingRadius, resultLandingCalls } from "./overlay.mjs";
 import { API_BASE, getHealth, startAnalysis, getAnalysis, cancelAnalysis } from "./api.js";
 import { FrameStreamClient,frameSocketUrl,upsertAnnotation,mergeStreamEvents } from "./frameStream.mjs";
 import ReplayPanel from "./ReplayPanel.jsx";
@@ -214,12 +214,13 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
     context.stroke();
   }
   // A current measurement is distinct from an interpolated/predicted location.
-  const ring=live ? currentLiveBall(annotations,mediaTime,pixelPath) : annotation;
-  const ringFresh=ring?.transport!=='frames' || mediaTime-ring.time<=Math.max(.04,1/(ring.fps || 30));
-  if(ringFresh && ring?.ball && (ring.ball_state==='det' || ring.ball_state==='interp' && ring.ball_bracketed)){
-    const [bx,by]=ring.ball;
+  const ring=live ? currentLiveBall(annotations,mediaTime,pixelPath) : presentedBallAt(annotations,mediaTime);
+  const ringRadius=ballRingRadius(ring?.ball_radius_px,fit,ratio);
+  const ringPoint=ring?.ball_ring || ring?.ball;
+  if(ringRadius!==null && ringPoint && (ring.ball_state==='det' || ring.ball_ring_source==='verified_pixels')){
+    const [bx,by]=ringPoint;
     const x=offsetX+bx*fit,y=offsetY+by*fit;
-    context.save();context.beginPath();context.arc(x,y,ballRingRadius(ring.ball_radius_px,fit,ratio),0,Math.PI*2);
+    context.save();context.beginPath();context.arc(x,y,ringRadius,0,Math.PI*2);
     context.strokeStyle='#00ffcf';context.lineWidth=ratio;
     context.stroke();context.restore();
   }

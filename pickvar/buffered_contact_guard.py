@@ -28,6 +28,12 @@ def explicit_racket_reason(reason):
     return isinstance(reason,str) and reason in RACKET_REASONS
 
 
+def explicit_floor_rejection(reason):
+    if isinstance(reason,str):
+        reason=reason.removeprefix("overlapping_v81_deferred:")
+    return reason=="above_floor_limit"
+
+
 class BufferedContactGuard:
     def __init__(self, video, model, fps, width, height, *, device=None,
                  imgsz=960, check=None, reader=None):

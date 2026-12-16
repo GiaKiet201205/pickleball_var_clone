@@ -17,6 +17,8 @@ from .near_court import NearCourtTracker, apply_near_half_calls
 from .tracker import BallTracker, finalize_track
 from .video_io import video_info
 from .frame_cache import ExactFrameCache
+from .frame_clock import FileFrameClock
+from .ball_pixels import ball_pixel_measurement
 from .camera_view import resolve_camera
 from .primary_view import PrimaryViewGate,restrict_events_to_scenes
 from .ground_contact import verify_ground_contacts,ball_shadow,ball_blur_axis,shadow_landings
@@ -219,7 +221,10 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     motion_observations={}
     primary=PrimaryViewGate(fps,view,background_hold=acfg.get('court_background_hold',False)) if view=='side' and acfg.get('side_primary_view_only',True) else None
     analysis_spans=[];skipped_frames=0
-    previous_time = -1.
+    frame_clock=FileFrameClock(fps,start_frame)
+    frame_ball_sizes={}
+    display_gap_pixels={}
+    # All measurements are keyed by source frame, never by the last detector call.
     previous_small = None
     local_scene = 0
     frame_cache=ExactFrameCache() if acfg.get("reuse_identical_frames",True) else None
@@ -254,9 +259,9 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
             if not ok:
                 break
             source_time = float(cap.get(cv2.CAP_PROP_POS_MSEC)) / 1000.
-            info['frame_time'] = source_time if source_time > previous_time else max(f/fps, previous_time + 1/fps)
-            previous_time = info['frame_time']
+            info['frame_time'] = frame_clock.time(f,source_time)
             info['recovered_ball_points']=[]
+            info['display_gap_pixels']=[]
             court_tick=time.perf_counter()
             local_court=False
             if fast_buffer and primary is not None and near is not None and near.stabilize:
@@ -292,6 +297,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 if gap_recovery is not None:gap_recovery.reset()
                 tracker.kf=None;tracker.last_measurement=None;tracker.missed=0;tracker._static.clear();tracker._pending=[];tracker._pending_frame=None
                 detector.background=None;detector._static_regions=[];detector.still=None
+                if hasattr(detector,'buffered_motion'):detector.buffered_motion.reset()
                 if hasattr(detector,'side_recovery'):detector.side_recovery.previous=None
                 if identity:identity.reset_motion()
                 if frame_cache is not None:frame_cache.previous=None
@@ -332,6 +338,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                     if near is not None:near.reset_geometry()
                     if frame_cache is not None:frame_cache.previous=None
                     detector.background=None;detector._static_regions=[];detector.still=None
+                    if hasattr(detector,'buffered_motion'):detector.buffered_motion.reset()
                     if acfg.get("ball_side_recovery",False) and hasattr(detector,"side_recovery"):detector.side_recovery.previous=None
                     if identity:identity.reset_motion()
                     if pose:
@@ -437,8 +444,18 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 v81_court[f] = near.current if near is not None else None
             observations["candidate_frames"]+=int(bool(dets))
             o = tracker.update(f, dets)
+            if (fast_buffer or use_v2) and hasattr(detector,'radius_at'):
+                sizes=[]
+                for x,y,_ in dets:
+                    r=detector.radius_at((x,y))
+                    if r is not None:sizes.append((x,y,r))
+                if sizes:frame_ball_sizes[f]=sizes
             if o and o.get('state')=='det' and hasattr(detector,'radius_at'):
                 o['radius_px']=detector.radius_at([o['x'],o['y']])
+                if fast_buffer:
+                    fit=ball_pixel_measurement(frame,(o['x'],o['y']),o['radius_px'])
+                    if fit is not None:
+                        o['display_xy']=list(fit[:2]);o['display_radius_px']=fit[2]
             if o and o.get("state")=="pred":observations["predicted_frames"]+=1
             if dets and (not o or o.get("state")!="det"):observations["tracker_unassociated_frames"]+=1
             if near is not None and near.current:observations["court_detected_frames"]+=1
@@ -455,6 +472,8 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 # the extra inference overwrites the detector's last-size cache.
                 recovered=gap_recovery.observe(f,frame,o,info['frame_time'],scene_id,detector,
                     near.current.get('corners') if near is not None and near.current else None)
+                info['display_gap_pixels']=list(gap_recovery.display_pixels)
+                for gap in gap_recovery.display_pixels:display_gap_pixels[gap['f']]=gap
                 for point,shadow,motion in recovered:
                     k=point['f'];index=recent_raw_indices.get(k)
                     if index is None or raw[index].get('state')!='pred':continue
@@ -526,9 +545,11 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         v2_cfg = BallConfig(fps=fps, width=info['width'], **acfg.get('ball_track_v2', {}))
         ball, v2_events, v2_display = run_pipeline(v2_detections, v2_cfg, analysis_spans,
             players, v2_courts, v2_times)
-        if hasattr(detector, 'radius_at'):
-            for point in ball:
-                point['radius_px'] = detector.radius_at([point['x'], point['y']])
+        for point in ball:
+            sizes=frame_ball_sizes.get(point['f'],[])
+            if sizes:
+                x,y,r=min(sizes,key=lambda q:(q[0]-point['x'])**2+(q[1]-point['y'])**2)
+                if (x-point['x'])**2+(y-point['y'])**2<=1.:point['radius_px']=r
         # Live visual samples belong to the live track. Re-read evidence for
         # the final selected ball instead of reusing another ball's shadow.
         ground_observations, motion_observations = {}, {}
@@ -608,6 +629,13 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         from .display_track import recover_display_track
         display_ball=recover_display_track(ball,v81_raw,analysis_spans,backfill_times,fps,info['width'],f)
         observations['display_recovered_frames']=len(display_ball)-len(ball)
+    if fast_buffer or use_v2:
+        for point in display_ball:
+            if point.get('state')!='det' or point.get('radius_px') is not None:continue
+            sizes=frame_ball_sizes.get(point['f'],[])
+            if sizes:
+                x,y,r=min(sizes,key=lambda q:(q[0]-point['x'])**2+(q[1]-point['y'])**2)
+                if (x-point['x'])**2+(y-point['y'])**2<=1.:point['radius_px']=r
     elapsed = time.perf_counter()-started
     return {
         "meta": {"cam": cam, "view": view, "video": str(video), "fps": fps, "width": info["width"],
@@ -626,6 +654,7 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         "ball": ball, "display_ball": display_ball, "players": players, "events": events,
         **({'bounce_recovery_stats':dict(gap_recovery.stats),'bounce_diagnostic_raw':v81_raw} if gap_recovery is not None else {}),
         'court_projections':near.history if near is not None else {},
+        'display_gap_pixels':display_gap_pixels,
         **({'bounce_v81':v81_result} if v81_result is not None else {}),
         **({'track_backfill':backfill_result} if backfill_result is not None else {}),
         **({'contact_proxy':contact_result} if contact_result is not None else {}),

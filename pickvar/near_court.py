@@ -382,6 +382,16 @@ def apply_near_half_calls(events,players,projections,fps,cfg,automatic=False):
                     snapshot=dict(snapshot,H=cv2.getPerspectiveTransform(corners,target).tolist(),
                                   source='automatic_white_lines',fit_rms_cm=None,
                                   uncertainty_m=max(snapshot.get('uncertainty_m',.06),following.get('uncertainty_m',.06)))
+        # A homography can map the wall/poster to an apparent far OUT.
+        # Reject the impossible floor location *before* line classification.
+        if snapshot.get('view')=='side' and automatic:
+            from .bounce_v81 import above_visible_floor
+            if above_visible_floor(snapshot,item['image_xy']):
+                item.update(ground_contact='rejected',ground_evidence='above_floor_limit',
+                            line_call_status='withheld',line_call_reason='above_floor_limit',
+                            proposal_status='deferred',review_reason='above_floor_limit',needs_review=True)
+                item.pop('spatial_verdict',None);item.pop('verified_boundary',None)
+                calls.append(item);continue
         h=CourtHomography(snapshot['H'])
         xy=h.image_to_court([item['image_xy']])[0]
         if not np.isfinite(xy).all():

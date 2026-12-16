@@ -30,16 +30,18 @@ Luồng trực tiếp tách xử lý bóng và cảnh thành hai worker: bóng t
 
 ### Sequential VAR: sân xa và xác minh tiếp xúc
 
-- Khi mất track, ưu tiên ROI nửa sân xa từ polygon sân (có khoảng không phía trên, vùng ngoài biên), rồi xen kẽ vùng quét khác. Giữ quét toàn ảnh và tối đa hai lượt YOLO mỗi frame. `buffered_far_roi_imgsz: 960` chỉ tăng chi tiết vùng cần thiết; model ONNX cố định 640 vẫn hưởng lợi từ crop nguồn.
+- Khi mất track, ưu tiên ROI nửa sân xa từ polygon sân (có khoảng không phía trên, vùng ngoài biên), rồi xen kẽ vùng quét khác. Giữ quét toàn ảnh và tối đa hai lượt YOLO mỗi frame. `buffered_far_roi_imgsz: 1280` chỉ tăng chi tiết vùng cần thiết; model ONNX cố định 640 vẫn hưởng lợi từ crop nguồn.
 - Điểm yếu ở sân xa chỉ được khởi tạo khi có ba quan sát chuyển động nhất quán; không biến nội suy thành detection. Sân gần giữ ngưỡng khởi tạo cũ.
 - Trước khi công bố IN/OUT cho một ứng viên đã ổn định, kiểm tra pose đúng frame tiếp xúc, thêm hai frame lân cận khi gần người; không loại bóng chỉ vì gần chân hoặc nằm trong bbox. Không nhận diện vợt độc lập nếu thiếu model/weights.
-- Sau V8.2, chỉ thu hồi điểm đã công bố khi có lý do chạm tay/vợt rõ ràng khớp cảnh, vị trí và thời điểm. Không xóa chỉ vì lần phân tích cuối bỏ sót. Kết quả `landing_reconciliation.withdrawn` và `blocked_final` ghi chẩn đoán các lần thu hồi/chặn.
+- Sau V8.2, chỉ thu hồi điểm đã công bố khi có lý do chạm tay/vợt hoặc nằm ngoài vùng sàn khả dĩ rõ ràng khớp cảnh, vị trí và thời điểm. Không xóa chỉ vì lần phân tích cuối bỏ sót. Kết quả `landing_reconciliation.withdrawn` và `blocked_final` ghi chẩn đoán các lần thu hồi/chặn.
+- Vòng tròn dùng tâm và bán kính đo trên frame gốc, đồng bộ PTS frame trình duyệt đang trình chiếu. Khi thiếu YOLO, chỉ nối vòng tròn qua tối đa 4 frame nếu pixel bóng thật khớp với hai đầu đã đo; không dùng các điểm hiển thị đó để xét chạm đất.
+- Lọc vùng nền không thay đổi qua nhiều frame trên cả crop và toàn ảnh. Giới hạn sàn phía sau baseline được ước tính từ homography với giả định apron tối đa 3 m (không phải ranh giới tường được đo); điểm phía trên giới hạn này không được phán OUT. Tham khảo [kiểm tra và kế hoạch train](docs/sequential_var_validation.md).
 - Xem `contact_observations.far_roi_frames`, `far_roi_candidates` và log `bounce_rejections` để so sánh trước/sau. Đây là số ứng viên/quan sát chứ không phải recall thật; cần đối chiếu với các điểm bóng và điểm chạm đã gắn nhãn.
 
 Kiểm thử hồi quy không yêu cầu weights:
 
 ```bash
-python -m pytest tests/test_sequential_far_contact.py tests/test_buffered_landings.py tests/test_low_paddle_guard.py
+python -m pytest tests/test_sequential_far_contact.py tests/test_buffered_landings.py tests/test_poster_and_ring.py tests/test_low_paddle_guard.py
 ```
 
 ## Chia sẻ link cho người khác (Linux)

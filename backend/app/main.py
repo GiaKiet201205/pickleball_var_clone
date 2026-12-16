@@ -26,6 +26,7 @@ from pickvar.config import load_config
 from pickvar.court import COURT_L, COURT_W, NET_Y, CourtHomography
 from pickvar.events import compute_events,timestamp_stream_events
 from pickvar.near_court import apply_near_half_calls
+from pickvar.ball_pixels import ring_fields
 from pickvar.pipeline import analyze_camera
 from pickvar.tracker import finalize_track
 from pickvar.video_io import VIDEO_EXTS, sanitize
@@ -406,7 +407,10 @@ class LiveEventSummary:
                         self.settled_ground_candidates.append(dict(event))
                         if event.get('verdict') not in ('IN','OUT'):
                             self.bounce_rejections[event.get('line_call_reason') or event.get('line_call_status') or 'unclassified']+=1
-                else:self.bounce_rejections[event.get('ground_evidence') or 'ground_unconfirmed']+=1
+                else:
+                    self.bounce_rejections[event.get('ground_evidence') or 'ground_unconfirmed']+=1
+                    if event.get('ground_contact')=='rejected' and event.get('review_reason')=='above_floor_limit':
+                        self.settled_ground_candidates.append(dict(event))
             public["event_status"]="settled" if settled else "provisional"
             if event.get('scene_id')!=self.scene_id:
                 self.closed_at=None;self.scene_id=event.get('scene_id')
@@ -535,6 +539,8 @@ def _run_analysis(
                         if recovered.get('shadow') is not None:visual_samples[k]=recovered['shadow']
                         if recovered.get('motion') is not None:motion_samples[k]=recovered['motion']
                         break
+            for gap in video_meta.get('display_gap_pixels',[]):
+                if 0<=gap['f']<len(annotations):annotations[gap['f']]['_display_gap_pixel']=gap
             if ball:
                 raw.append(ball)
             if video_meta.get('ball_ground_observation') is not None:
@@ -599,7 +605,7 @@ def _run_analysis(
                 "fps": fps,
                 "view": cfg['cameras'][video_meta.get('effective_camera',camera)]['view'],
                 "buffered_file":buffered,
-                "ball_radius_px":ball.get("radius_px") if ball else None,
+                **ring_fields(ball),
                 "ball_state": ball.get("state") if ball else None,
                 "ball_seg": ball.get("seg") if ball else None,
                 "ball": [round(ball["x"], 1), round(ball["y"], 1)] if ball and ball.get("state") in ("det","pred") else None,
@@ -667,7 +673,7 @@ def _run_analysis(
                             a['ball_state']=p['state'] if p else None
                             a['ball_seg']=p['seg'] if p else None
                             a['ball_bracketed']=bool(p and p['state']=='interp')
-                            if p and p.get('radius_px') is not None:a['ball_radius_px']=p['radius_px']
+                            a.update(ring_fields(p,a.pop('_display_gap_pixel',None)))
                             buffered_measured+=int(bool(p and p['state']=='det'))
                     ready_count=max(ready_count,target)
                     changes.update(_ready_annotation_count=ready_count,ready_frames=ready_count,buffered_measured_frames=buffered_measured,
@@ -715,9 +721,25 @@ def _run_analysis(
                 # matching contact was rejected as racket/volley. Mere
                 # absence from the final list does not erase a valid call.
                 frame_times={a['frame']:a['time'] for a in annotations}
+                from pickvar.bounce_v81 import above_visible_floor
+                snapshots=result.get('court_projections',{})
+                from bisect import bisect_right
+                keys=sorted(int(k) for k in snapshots)
+                def poster_rejection(e):
+                    f=int(round(e.get('ground_frame',e['frame'])))
+                    i=bisect_right(keys,f)-1
+                    if i<0 or f-keys[i]>result['meta']['fps']:return False
+                    span=next((s for s in result['meta'].get('analysis_spans',[]) if s['start']<=f<=s['end']),None)
+                    if span is not None and (keys[i]<span['start'] or e.get('scene_id',span['scene_id'])!=span['scene_id']):return False
+                    snapshot=snapshots.get(keys[i],snapshots.get(str(keys[i])))
+                    return above_visible_floor(snapshot,e.get('image_xy'),max(result['meta']['width'],result['meta']['height'])/1280.)
+                floor_rejected=[dict(e,proposal_status='deferred',review_reason='above_floor_limit')
+                    for e in live_counts.event_log if e.get('type')=='bounce' and poster_rejection(e)]
+                landing_estimates=[e for e in landing_estimates if not poster_rejection(e)]
+                contact_markers=[e for e in contact_markers if not poster_rejection(e)]
                 landing_estimates,landing_audit=reconcile_buffered_landings(
                     live_counts.event_log,landing_estimates,result['meta']['fps'],frame_times,
-                    rejected=result.get('bounce_v81',{}).get('deferred',()),
+                    rejected=list(result.get('bounce_v81',{}).get('deferred',()))+floor_rejected,
                     buffered_rejected=[e for e in live_counts.settled_ground_candidates if e.get('ground_contact')=='rejected'],
                     image_scale=max(result['meta']['width'],result['meta']['height'])/1280.)
                 result['meta']['landing_reconciliation']=landing_audit
@@ -796,7 +818,8 @@ def _run_analysis(
             annotation['ball'] = [point['x'], point['y']] if point and point['state'] in ('det','interp') else None
             annotation['ball_state'] = point['state'] if point else None
             annotation['ball_seg'] = point['seg'] if point else None
-            annotation['ball_radius_px'] = point.get('radius_px') if point else None
+            annotation.pop('_display_gap_pixel',None)
+            annotation.update(ring_fields(point,result.get('display_gap_pixels',{}).get(annotation['frame'])))
             annotation['ball_bracketed'] = bool(point and point['state']=='interp')
             # The final replay uses stored detections, not a live label snapshot.
             persons = result['players'].get(annotation['frame'], [])

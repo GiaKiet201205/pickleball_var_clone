@@ -92,9 +92,9 @@ def _distance(a,b,fps):
 def _racket_rejection(a, rejected, fps, scale):
     # Keep this stricter than the ordinary matching gate: a real bounce
     # immediately before a low volley must not be withdrawn as that volley.
-    from .buffered_contact_guard import explicit_racket_reason
+    from .buffered_contact_guard import explicit_racket_reason, explicit_floor_rejection
     if (rejected.get('proposal_status')!='deferred'
-            or not explicit_racket_reason(rejected.get('review_reason'))
+            or not (explicit_racket_reason(rejected.get('review_reason')) or explicit_floor_rejection(rejected.get('review_reason')))
             or a.get('scene_id')!=rejected.get('scene_id')):
         return False
     f, xy = _impact_frame(rejected), _point(rejected)
@@ -118,8 +118,10 @@ def reconcile_buffered_landings(settled, final, fps, frame_times=None, *,
         # A previously inspected racket contact must not be recreated just
         # because the paint/localization stage finds an in-court pixel.
         # Independent confirmed ground evidence can supersede a pose veto.
-        veto=next((b for b in buffered_rejected if _racket_rejection(normalized,b,fps,image_scale)),None)
-        if veto is not None and e.get('ground_contact')!='confirmed':
+        from .buffered_contact_guard import explicit_floor_rejection
+        veto=next((b for b in list(buffered_rejected)+[q for q in rejected if explicit_floor_rejection(q.get('review_reason'))]
+                   if _racket_rejection(normalized,b,fps,image_scale)),None)
+        if veto is not None and (e.get('ground_contact')!='confirmed' or explicit_floor_rejection(veto.get('review_reason'))):
             blocked_final.append(dict(frame=normalized['ground_frame'],time=normalized['ground_time'],reason=veto['review_reason']))
         else:
             reviewed.append(normalized)

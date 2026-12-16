@@ -86,7 +86,8 @@ analyze:
   ball_tile_trigger_conf: 0.45
   ball_tile_overlap: 0.20
   buffered_far_roi: true # Sequential VAR: crop the distant court at original resolution
-  buffered_far_roi_imgsz: 960 # extra pass only; keep global/near search and two-call budget
+  buffered_far_roi_imgsz: 1280 # extra pass only; keep global/near search and two-call budget
+  buffered_motion_filter: true # reject unchanged source pixels, including crop-only poster detections
   buffered_contact_pose: true # inspect actual frame of a settled candidate near a player
   buffered_contact_pose_imgsz: 960
   ball_local_recovery: false # bật riêng để so sánh; tránh chồng nhiều bộ lọc khi debug
