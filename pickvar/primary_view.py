@@ -18,6 +18,7 @@ class PrimaryViewGate:
         self.accepted=view in ('top','topdown');self.reference=None;self.detected=None
         self.reason='overhead' if self.accepted else 'waiting_main_view'
         self.scene_id=0;self.changed=False
+        self.reacquire_candidate=None;self.reacquire_hits=0;self.reacquire_required=3
         self.background=BackgroundAnchor() if background_hold and view=='side' else None
 
     def update(self,f,frame,detected=_UNSET,local_verified=False):
@@ -29,7 +30,9 @@ class PrimaryViewGate:
         self.previous=small
         was=self.accepted;self.changed=False
         if cut or f-self.last_check>=self.interval:
-            if cut and self.background is not None:self.background.reset()
+            if cut:
+                self.reacquire_candidate=None;self.reacquire_hits=0
+                if self.background is not None:self.background.reset()
             if detected is _UNSET:
                 detected = detect_court_from_lines(frame)
                 if detected is None and getattr(self, 'aux_court', False):
@@ -44,7 +47,24 @@ class PrimaryViewGate:
                 valid=bool(np.isfinite(corners).all() and (corners>=-.03).all() and (corners<=1.03).all())
                 # A zoomed/cropped alternative is not the established main view.
                 if valid and self.reference is not None:
-                    valid=float(np.linalg.norm(corners-self.reference,axis=1).mean())<.08
+                    distance=float(np.linalg.norm(corners-self.reference,axis=1).mean())
+                    if distance>=.08:
+                        # Another legitimate baseline court can have different
+                        # perspective. Require several consistent detections
+                        # before replacing the established geometry.
+                        if self.reacquire_candidate is not None and float(np.linalg.norm(corners-self.reacquire_candidate,axis=1).mean())<.035:
+                            self.reacquire_hits+=1
+                        else:
+                            self.reacquire_candidate=corners.copy()
+                            self.reacquire_hits=1
+                        if self.reacquire_hits>=self.reacquire_required:
+                            self.reference=corners.copy()
+                            self.reacquire_candidate=None;self.reacquire_hits=0
+                            self.scene_id+=1;self.changed=True
+                        else:
+                            valid=False
+                    else:
+                        self.reacquire_candidate=None;self.reacquire_hits=0
                 if valid:
                     if self.reference is None:self.reference=corners.copy()
                     self.last_good=f;self.accepted=True;self.reason='main_baseline_view'
@@ -59,7 +79,9 @@ class PrimaryViewGate:
                     self.accepted=True;self.reason='background_verified_main_view'
                 elif cut or lateral or matched.get('reason')=='camera_moved_too_far' or self.last_good is None or f-self.last_good>self.fps*.75:
                     self.accepted=False;self.reason='alternate_view' if lateral else 'main_view_not_visible'
-                if lateral and self.background is not None:self.background.reset()
+                if lateral:
+                    self.reacquire_candidate=None;self.reacquire_hits=0
+                    if self.background is not None:self.background.reset()
         if self.accepted!=was or cut:
             self.scene_id+=1;self.changed=True
         return self.accepted
