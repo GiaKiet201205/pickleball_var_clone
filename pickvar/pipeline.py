@@ -255,15 +255,23 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         contact_guard=BufferedContactGuard(video,pose.pose_model,fps,info['width'],info['height'],
             device=device,imgsz=acfg.get('buffered_contact_pose_imgsz',960),check=check,
             require_exact=acfg.get('buffered_strict_floor',False))
+    prefetch = None
+    if acfg.get('async_frame_prefetch', True):
+        from .frame_prefetch import FramePrefetcher
+        prefetch = FramePrefetcher(cap, acfg.get('frame_prefetch_size', 12)).start()
     try:
         while f < n:
             check()
             decode_tick=time.perf_counter()
-            ok, frame = cap.read()
-            timing['decode']+=time.perf_counter()-decode_tick
+            if prefetch is not None:
+                ok, frame, source_time = prefetch.read(check)
+                timing['decode_wait']+=time.perf_counter()-decode_tick
+            else:
+                ok, frame = cap.read()
+                timing['decode']+=time.perf_counter()-decode_tick
+                source_time = float(cap.get(cv2.CAP_PROP_POS_MSEC)) / 1000. if ok else 0.
             if not ok:
                 break
-            source_time = float(cap.get(cv2.CAP_PROP_POS_MSEC)) / 1000.
             info['frame_time'] = frame_clock.time(f,source_time)
             info['recovered_ball_points']=[]
             info['display_gap_pixels']=[]
@@ -550,6 +558,10 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 progress(f-start_frame, n-start_frame)
             f += 1
     finally:
+        if prefetch is not None:
+            prefetch.close()
+            timing['decode'] = prefetch.decode_seconds
+            observations['prefetched_frames'] = prefetch.frames_decoded
         cap.release()
         if contact_guard is not None:contact_guard.close()
     check()

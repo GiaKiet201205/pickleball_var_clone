@@ -9,13 +9,14 @@ export function progressivePlaybackState({duration,ready,position=0,started=fals
 }
 
 export class ProgressivePlayback {
-  constructor(video,onState=()=>{},{initialBuffer=10,resumeBuffer=5,autoPlay=true}={}){
+  constructor(video,onState=()=>{},{initialBuffer=10,resumeBuffer=5,autoPlay=true,continuous=false,adaptive=false,minRate=.25,maxRate=1}={}){
     this.video=video;this.onState=onState;
-    this.initialBuffer=initialBuffer;this.resumeBuffer=resumeBuffer;
+    this.initialBuffer=initialBuffer;this.resumeBuffer=resumeBuffer;this.continuous=continuous;this.adaptive=adaptive;this.minRate=minRate;this.maxRate=maxRate;
+    this.lastReadySample=null;this.analysisRate=null;this.rateTarget=null;
     this.ready=0;this.completed=false;this.wantsPlay=autoPlay;this.started=false;
     this.waiting=false;this.failed=false;this.blocked=false;this.active=true;
     this.holdPending=0;this.playToken=0;this.playPending=false;
-    this.clamping=false;
+    this.clamping=false;this.underflow=false;
     this.play=()=>{
       if(!this.active || video.paused)return;
       this.wantsPlay=true;this.blocked=false;this.tick();
@@ -39,7 +40,7 @@ export class ProgressivePlayback {
     const s=progressivePlaybackState({duration:this.video.duration,ready:this.ready,position:this.video.currentTime,
       started:this.started,completed:this.completed,initialBuffer:this.initialBuffer,resumeBuffer:this.resumeBuffer});
     return {...s,canStart:!this.failed && s.canStart,started:this.started,waiting:this.waiting,
-      wantsPlay:this.wantsPlay,blocked:this.blocked,failed:this.failed,completed:this.completed,rate:this.video.playbackRate || 1};
+      wantsPlay:this.wantsPlay,blocked:this.blocked,failed:this.failed,completed:this.completed,underflow:this.underflow,rate:this.video.playbackRate || 1};
   }
   publish(){if(this.active)this.onState(this.state());}
   invalidatePlay(){this.playToken++;this.playPending=false;}
@@ -78,7 +79,34 @@ export class ProgressivePlayback {
     this.wantsPlay=false;this.waiting=false;this.invalidatePlay();this.hold();this.publish();
   }
   update(ready,completed=false){
-    this.ready=Math.max(0,Number.isFinite(ready)?ready:0);this.completed=completed;this.tick();
+    const next=Math.max(0,Number.isFinite(ready)?ready:0);
+    const now=Date.now()/1000;
+    if(this.adaptive && !completed){
+      if(this.lastReadySample && next>this.lastReadySample.ready+.02){
+        const elapsed=now-this.lastReadySample.time;
+        if(elapsed>=.15){
+          const measured=(next-this.lastReadySample.ready)/elapsed;
+          if(Number.isFinite(measured) && measured>0 && measured<10)
+            this.analysisRate=this.analysisRate==null?measured:.65*this.analysisRate+.35*measured;
+          this.lastReadySample={ready:next,time:now};
+        }
+      } else if(!this.lastReadySample || next<this.lastReadySample.ready){
+        this.lastReadySample={ready:next,time:now};
+      }
+    }
+    this.ready=next;this.completed=completed;this.tick();
+  }
+  adaptRate(ahead){
+    if(!this.adaptive || this.completed)return;
+    // Rate is measured in source seconds per wall second. Preserve a safety
+    // buffer, and never allow playback to outrun the settled AI watermark.
+    const inferred=this.analysisRate ?? this.minRate;
+    const safety=ahead<1 ? .55 : ahead<2 ? .72 : ahead<4 ? .85 : .96;
+    const target=Math.max(this.minRate,Math.min(this.maxRate,inferred*safety));
+    if(this.rateTarget==null || Math.abs(this.rateTarget-target)>.035){
+      this.rateTarget=target;
+      this.video.playbackRate=target;
+    }
   }
   tick(){
     if(!this.active)return;
@@ -90,6 +118,18 @@ export class ProgressivePlayback {
       if(this.wantsPlay && !v.ended && resume){this.ensurePlaying();if(!v.paused)this.started=true;}
       this.publish();return;
     }
+    // Experimental continuous playback: after initial buffering, let the
+    // source video run at its natural speed even if inference falls behind.
+    // Consumers must hide annotations beyond the ready watermark.
+    if(this.continuous && this.started){
+      this.underflow=v.currentTime>this.ready+.04;
+      this.waiting=false;
+      if(this.wantsPlay && v.paused)this.ensurePlaying();
+      this.publish();
+      return;
+    }
+    this.underflow=false;
+    this.adaptRate(Math.max(0,this.ready-v.currentTime));
     // Do not seek beyond the settled prefix, even by using native controls.
     // Normal playback stops a little *before* the watermark; only an actual
     // overshoot (e.g. seek or throttled tab) requires correcting position.

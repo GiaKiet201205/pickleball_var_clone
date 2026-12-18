@@ -165,6 +165,10 @@ function drawVideoOverlay(canvas, video, annotations, mediaTime = video.currentT
   context.clearRect(0, 0, width, height);
   canvas.dataset.trailTime="";canvas.dataset.trailSource="";
   if (!annotations.length) return;
+  // Never paint stale AI evidence over video frames beyond the measured
+  // prefix. The video may continue playing while analysis catches up.
+  const latest = annotations[annotations.length - 1];
+  if (latest?.buffered_file && mediaTime > (latest.time ?? 0) + .035) return;
   const annotation = annotationAt(annotations, mediaTime);
   const courtAnnotation=live ? courtAnnotationAt(annotations,mediaTime) : annotation?.buffered_file ? bufferedCourtAt(annotations,mediaTime) : annotation;
   const peopleAnnotation=peopleAnnotationAt(annotations,mediaTime);
@@ -514,7 +518,7 @@ function App() {
       previous.blocked===next.blocked && previous.failed===next.failed &&
       previous.completed===next.completed && previous.rate===next.rate &&
       Math.abs(previous.ahead-next.ahead)<.2 && previous.required===next.required ? previous : next
-    )),{initialBuffer:10,resumeBuffer:5,autoPlay:true});
+    )),{initialBuffer:6,resumeBuffer:2,autoPlay:true,adaptive:true,minRate:.25,maxRate:1});
     playbackController.current=control;
     return ()=>{control.destroy();if(playbackController.current===control)playbackController.current=null;video.pause();};
   },[useBuffered,previewUrl,sessionVersion,mode]);
