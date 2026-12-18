@@ -28,7 +28,10 @@ Chọn video, kiểm tra hình sân, quỹ đạo bóng và các điểm nảy. 
 
 Luồng trực tiếp tách xử lý bóng và cảnh thành hai worker: bóng trả kết quả ngay sau detector/tracker; sân, pose và điểm chạm chạy từ frame mới nhất ở tối đa 10 Hz. Snapshot/heatmap gửi tối đa 1 Hz, bảng bên phải cập nhật tối đa 5 Hz. Overlay bám pixel của frame đang phát và ghép patch theo timestamp/epoch. Sân đã khóa được kiểm tra lại độ khít vạch mỗi khoảng 0,75 giây, chỉ cập nhật khi có cải thiện và chuyển góc mượt trong 250 ms. Xem [chi tiết và giới hạn kiểm chứng](docs/live_alignment.md).
 
-### Sequential VAR: sân xa và xác minh tiếp xúc
+### Sequential VAR: phát song song, sân xa và xác minh tiếp xúc
+
+- Khi tải video, AI xử lý tuần tự toàn bộ ở nền. Giao diện tự phát ngay khi đã nhận đủ 10 giây video đã phân tích (không đợi hết trận). Nếu phát bắt kịp phần đã ổn định, video tạm dừng và tự phát tiếp khi có thêm 5 giây; đoạn cuối ngắn hơn có thể phát khi hoàn tất. Thanh tua chỉ cho xem đến mốc đã xử lý trong lúc AI chạy.
+- Tạm dừng phát không dừng phân tích. Nếu AI chậm hơn FPS nguồn, có thể chọn 0,75×, 0,5× hoặc 0,25× để giảm đệm; tốc độ 1× có thể cần chờ thêm tùy GPU. Không bỏ frame AI để đạt tốc độ phát, không thay đổi quy trình xác minh tiếp xúc hay lượt phân tích cuối.
 
 - Khi mất track, ưu tiên ROI nửa sân xa từ polygon sân (có khoảng không phía trên, vùng ngoài biên), rồi xen kẽ vùng quét khác. Giữ quét toàn ảnh và tối đa hai lượt YOLO mỗi frame. `buffered_far_roi_imgsz: 1280` chỉ tăng chi tiết vùng cần thiết; model ONNX cố định 640 vẫn hưởng lợi từ crop nguồn.
 - Điểm yếu ở sân xa chỉ được khởi tạo khi có ba quan sát chuyển động nhất quán; không biến nội suy thành detection. Sân gần giữ ngưỡng khởi tạo cũ.

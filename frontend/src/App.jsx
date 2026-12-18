@@ -5,7 +5,7 @@ import { annotationAt, presentedBallAt, bufferedCourtAt, currentLiveBall, ballTr
 import { API_BASE, getHealth, startAnalysis, getAnalysis, cancelAnalysis } from "./api.js";
 import { FrameStreamClient,frameSocketUrl,upsertAnnotation,mergeStreamEvents } from "./frameStream.mjs";
 import ReplayPanel from "./ReplayPanel.jsx";
-import { PreparedPlayback } from "./livePlayback.mjs";
+import { ProgressivePlayback } from "./livePlayback.mjs";
 
 const COURT_WIDTH = 6.096;
 const COURT_LENGTH = 13.411;
@@ -366,7 +366,7 @@ function App() {
   const useFrameStream=Boolean(cameraStream);
   const useBuffered=Boolean(file && !cameraStream && !offlineAnalysis);
   const playbackController=useRef(null);
-  const [prepared,setPrepared]=useState({ahead:0,required:10,canStart:false,started:false,interrupted:false});
+  const [playback,setPlayback]=useState({ahead:0,required:10,canStart:false,started:false,waiting:true,wantsPlay:true,rate:1});
   const streamClient=useRef(null);
   const pixelTrail=useRef(null);
   const liveAnnotationStore=useRef([]);
@@ -507,24 +507,27 @@ function App() {
     const video=mainVideoRef.current;
     if(!useBuffered || !previewUrl || !video)return;
     video.pause();video.playbackRate=1;
-    setPrepared({ahead:0,required:10,canStart:false,started:false,interrupted:false});
-    const control=new PreparedPlayback(video,next=>setPrepared(previous=>(
-      previous.canStart===next.canStart && previous.slowerRate===next.slowerRate && previous.started===next.started && previous.interrupted===next.interrupted &&
+    setPlayback({ahead:0,required:10,canStart:false,started:false,waiting:true,wantsPlay:true,rate:1});
+    const control=new ProgressivePlayback(video,next=>setPlayback(previous=>(
+      previous.canStart===next.canStart && previous.started===next.started &&
+      previous.waiting===next.waiting && previous.wantsPlay===next.wantsPlay &&
+      previous.blocked===next.blocked && previous.failed===next.failed &&
+      previous.completed===next.completed && previous.rate===next.rate &&
       Math.abs(previous.ahead-next.ahead)<.2 && previous.required===next.required ? previous : next
-    )));
+    )),{initialBuffer:10,resumeBuffer:5,autoPlay:true});
     playbackController.current=control;
     return ()=>{control.destroy();if(playbackController.current===control)playbackController.current=null;video.pause();};
-  },[useBuffered,previewUrl,sessionVersion]);
+  },[useBuffered,previewUrl,sessionVersion,mode]);
 
   useEffect(()=>{
-    const control=playbackController.current;if(!control || !useBuffered)return;
+    const control=playbackController.current;if(!control || !useBuffered || (job?.mode && job.mode!==mode))return;
+    if(job?.id && job.id!==jobId)return;
     if(job?.state==='failed' || job?.state==='cancelled'){control.fail();return;}
     // A ready watermark and its annotations are published in the same response.
     const last=liveAnnotations.at(-1)?.time ?? 0;
     const ready=job?.state==='completed' ? job.ready_through : Math.min(job?.ready_through || 0,last);
-    const rate=job?.analysis_fps>0 && job?.source_fps>0 ? job.analysis_fps/job.source_fps : 0;
-    control.update(ready,rate,job?.state==='completed');
-  },[job,liveAnnotations,useBuffered,previewUrl,sessionVersion]);
+    control.update(ready,job?.state==='completed');
+  },[job,jobId,liveAnnotations,useBuffered,previewUrl,sessionVersion,mode]);
 
   function exportResult() {
     if (!result) return;
@@ -589,7 +592,7 @@ function App() {
     const video=mainVideoRef.current;
     video?.pause();streamClient.current?.close();
     if(file && video && video.readyState>=1)video.currentTime=0;
-    setJob(null);setError('');setOfflineAnalysis(offline===true);setSessionVersion(v=>v+1);
+    setJob(null);setJobId(null);setError('');setOfflineAnalysis(offline===true);setSessionVersion(v=>v+1);
   }
 
 
@@ -644,7 +647,7 @@ function App() {
           <button type="button" className={mode === "singles" ? "selected" : ""} onClick={() => setMode("singles")} disabled={isWatching}>Đơn</button>
           <button type="button" className={mode === "doubles" ? "selected" : ""} onClick={() => setMode("doubles")} disabled={isWatching}>Đôi</button>
         </div>
-        <div className="toolbar-note">{cameraStream ? 'Camera live · ưu tiên khung hiện tại.' : offlineAnalysis ? 'Phân tích chi tiết toàn video.' : 'VAR · chuẩn bị trước; chỉ phát khi bạn bấm Bắt đầu và dữ liệu AI đủ.'}</div>
+        <div className="toolbar-note">{cameraStream ? 'Camera live · ưu tiên khung hiện tại.' : offlineAnalysis ? 'Phân tích chi tiết toàn video.' : 'VAR · tự phát phần đã phân tích, AI tiếp tục xử lý phần sau.'}</div>
       </section>
 
       {error && <div className="error-banner" role="alert">{error}</div>}
@@ -664,12 +667,13 @@ function App() {
             {file || cameraStream ? (
               <div className="video-frame">
                 <VideoWithOverlay
+                  key={`main:${previewUrl}:${sessionVersion}:${mode}`}
                   source={previewUrl}
                   mediaRef={mainVideoRef}
                   pixelTrailRef={useFrameStream ? pixelTrail : undefined}
                   annotationStore={useFrameStream ? liveAnnotationStore : undefined}
                   analysisPending={!!file && offlineAnalysis && job?.state!=='completed' && job?.state!=='failed'}
-                  controls={!useBuffered || prepared.started}
+                  controls={true}
                   annotations={job?.state==='completed' ? result?.annotations || [] : useFrameStream || useBuffered ? liveAnnotations : []}
                   lineCalls={useFrameStream || useBuffered || job?.state==='completed' ? videoLandingCalls : []}
                   touchEvents={result?.contact_markers || []}
@@ -683,7 +687,7 @@ function App() {
 
                 />
                 <div className="processing-chip"><span className={isProcessing || job?.state==='watching' ? 'spinner' : ''} />
-                  {!useFrameStream ? (job?.state==='completed' ? 'Đã phân tích · 100%' : job?.state==='failed' ? 'Phân tích thất bại' : useBuffered && !prepared.started ? (prepared.canStart ? 'AI sẵn sàng · bấm Bắt đầu VAR' : 'Đang chuẩn bị dữ liệu AI') : `${job?.stage || 'Đang chuẩn bị'} · ${job?.progress || 0}%`) : job?.connection==='error' ? 'AI mất kết nối · video vẫn phát' : job?.connection==='connecting' ? 'Đang kết nối AI…' : job?.state==='ended' ? 'Đã phát hết video' : job?.state==='watching' ? 'Nhận diện khung đang phát' : 'Bấm phát để nhận diện'}
+                  {!useFrameStream ? (job?.state==='completed' ? 'Đã phân tích · 100%' : job?.state==='failed' ? 'Phân tích thất bại' : useBuffered && playback.blocked ? 'Bấm Phát VAR để bắt đầu' : useBuffered && playback.waiting ? (playback.started ? 'Đang đệm tiếp · tự phát khi đủ' : 'Đang chuẩn bị đoạn đầu')  : `${job?.stage || 'Đang chuẩn bị'} · ${job?.progress || 0}%`) : job?.connection==='error' ? 'AI mất kết nối · video vẫn phát' : job?.connection==='connecting' ? 'Đang kết nối AI…' : job?.state==='ended' ? 'Đã phát hết video' : job?.state==='watching' ? 'Nhận diện khung đang phát' : 'Bấm phát để nhận diện'}
                 </div>
               </div>
             ) : (
@@ -706,13 +710,20 @@ function App() {
             )}
             {useFrameStream && job?.analysis_fps>0 && <div className="progress-label"><span>AI {job.analysis_fps.toFixed(1)} / {job.source_fps || 0} FPS · {Math.round(job.latency_ms || 0)} ms</span><span>{job.client_skipped_frames || 0} frame không gửi{job.coverage_limited ? ' · độ phủ hạn chế' : ''}</span></div>}
             {useFrameStream && job?.ball_diagnostics && <p className="near-court-status">Bóng: {job.ball_diagnostics.measured_frames}/{job.ball_diagnostics.received_frames} frame bám được · YOLO có ứng viên: {job.ball_diagnostics.candidate_frames} · Chưa thấy sân: {job.ball_diagnostics.court_rejected_frames} · ROI: {job.ball_diagnostics.roi_passes || 0} · Quét toàn cảnh: {job.ball_diagnostics.global_passes || 0} · Tìm lại: {job.ball_diagnostics.search_passes || 0}{job.ball_diagnostics.static_camera_hold ? ' · Sân ổn định' : ''}</p>}
-            {useBuffered && !prepared.started && <div className="video-actions">
-              <button type="button" className="text-button" disabled={!prepared.canStart || job?.state==='failed'} onClick={()=>playbackController.current?.start()}>{prepared.interrupted?'Tiếp tục VAR':'Bắt đầu VAR'}</button>
-              <span>{prepared.canStart ? 'AI đã sẵn sàng phát 1×' : Number.isFinite(prepared.required) ? `Đã chuẩn bị ${prepared.ahead.toFixed(1)} / ${prepared.required.toFixed(1)} giây cho tốc độ 1×` : 'Đang đo tốc độ AI và đọc video'}</span>
-              {!prepared.canStart && prepared.slowerRate>0 && <button type="button" className="text-button" onClick={()=>playbackController.current?.start(prepared.slowerRate)}>Bắt đầu VAR · {prepared.slowerRate}× (chạy liên tục)</button>}
+            {useBuffered && <div className="video-actions">
+              <button type="button" className="text-button" disabled={job?.state==='failed' || job?.state==='cancelled'} onClick={()=>{
+                if(playback.wantsPlay)playbackController.current?.requestPause();
+                else playbackController.current?.requestPlay();
+              }}>{playback.wantsPlay ? (playback.waiting?'Tạm dừng tự phát':'Tạm dừng VAR') : 'Phát VAR'}</button>
+              <label>Tốc độ phát <select aria-label="Tốc độ phát VAR" value={playback.rate ?? 1} onChange={event=>{
+                if(mainVideoRef.current)mainVideoRef.current.playbackRate=Number(event.target.value);
+              }}><option value={1}>1×</option><option value={.75}>0,75×</option><option value={.5}>0,5×</option><option value={.25}>0,25×</option></select></label>
+              <span>{job?.state==='completed' ? 'Toàn bộ video đã sẵn sàng' : playback.blocked ? 'Trình duyệt chặn tự phát · bấm Phát VAR' : playback.waiting
+                ? `Đang đệm ${playback.ahead.toFixed(1)} / ${playback.required.toFixed(1)} giây · tự phát khi đủ`
+                : playback.wantsPlay && playback.started ? 'Đang phát phần đã xử lý · AI xử lý tiếp ở nền' : 'Đã tạm dừng · AI vẫn xử lý video'}</span>
             </div>}
             {useBuffered && job?.analysis_fps>0 && <div className="progress-label"><span>AI {job.analysis_fps.toFixed(1)} / {Number(job.source_fps || 0).toFixed(1)} FPS · đệm {Math.max(0,(job.ready_through || 0)-mediaTime).toFixed(1)}s</span><span>{job.ready_frames || 0}/{job.processed_frames || 0} frame sẵn sàng · {job.buffered_measured_frames || 0} điểm bóng đo</span></div>}
-            {useBuffered && job?.state==='processing' && job?.analysis_fps>0 && job.analysis_fps<job.source_fps && !prepared.started && <p className="near-court-status">AI chưa đạt tốc độ nguồn; cần chuẩn bị thêm trước khi phát để không mất nhận diện giữa trận.</p>}
+            {useBuffered && job?.state==='processing' && job?.analysis_fps>0 && job.analysis_fps<job.source_fps*(playback.rate ?? 1) && <p className="near-court-status">AI đang xử lý chậm hơn tốc độ phát. Có thể chọn tốc độ phát thấp hơn để giảm thời gian đệm; video sẽ tự tạm dừng nếu bắt kịp AI.</p>}
             {useBuffered && job?.bounce_recovery && <p className="near-court-status">Cứu bóng: {job.bounce_recovery.recovered_frames || 0}/{job.bounce_recovery.inference_frames || 0} frame dò lại · {job.bounce_recovery.ambiguous_frames || 0} frame còn nhiễu</p>}
             {useBuffered && job?.bounce_rejections && Object.keys(job.bounce_rejections).length>0 && <p className="near-court-status">Ứng viên nảy chưa được công bố: {Object.entries(job.bounce_rejections).map(([k,v])=>`${k}: ${v}`).join(' · ')}</p>}
             {useBuffered && job?.court_checks && <p className="near-court-status">Sân: {job.court_checks.court_local_checks || 0} lần kiểm tra vạch nhanh · {job.court_checks.court_full_checks || 0} lần quét toàn sân</p>}

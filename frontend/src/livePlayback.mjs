@@ -1,60 +1,119 @@
-export function preparedPlaybackState({duration,ready,position=0,rate,completed=false,minimum=10}){
+// Uploaded-video playback follows the *received, settled* annotation prefix.
+// Startup and refill are bounded in source-video seconds, not movie length or
+// the GPU's estimated throughput. Frame inference continues independently.
+export function progressivePlaybackState({duration,ready,position=0,started=false,completed=false,initialBuffer=10,resumeBuffer=5}){
   const remaining=Number.isFinite(duration)&&duration>0?Math.max(0,duration-position):Infinity;
   const ahead=Math.max(0,ready-position);
-  const speed=Number.isFinite(rate)&&rate>0?Math.min(1,rate*.90):0;
-  const required=Number.isFinite(remaining)?Math.min(remaining,Math.max(minimum,remaining*(1-speed)+minimum)):Infinity;
-  const canStart=completed || Number.isFinite(required)&&speed>0&&ahead+.005>=required;
-  // Lower-speed alternative is explicit; preserve the settled watermark.
-  // The same conservative deficit calculation applies at every speed.
-  const slowerRate=canStart ? 1 : [0.75,0.5,0.25].find(p=>{
-    if(!Number.isFinite(remaining)||speed<=0)return false;
-    const needed=Math.min(remaining,Math.max(minimum,remaining*(1-Math.min(1,speed/p))+minimum));
-    return ahead+.005>=needed;
-  }) || 0;
-  return {ahead,required,canStart,slowerRate};
+  const required=Math.min(remaining,started?resumeBuffer:initialBuffer);
+  return {ahead,required,canStart:completed || (remaining>0 && ahead>=required-1e-5)};
 }
 
-// Explicit prepared-playback state: one deliberate start, no automatic
-// replay or permission to run past the settled annotation watermark.
-export class PreparedPlayback {
-  constructor(video,onState=()=>{}){
-    this.video=video;this.onState=onState;this.ready=0;this.rate=0;this.completed=false;
-    this.started=false;this.interrupted=false;this.failed=false;this.active=true;
+export class ProgressivePlayback {
+  constructor(video,onState=()=>{},{initialBuffer=10,resumeBuffer=5,autoPlay=true}={}){
+    this.video=video;this.onState=onState;
+    this.initialBuffer=initialBuffer;this.resumeBuffer=resumeBuffer;
+    this.ready=0;this.completed=false;this.wantsPlay=autoPlay;this.started=false;
+    this.waiting=false;this.failed=false;this.blocked=false;this.active=true;
+    this.holdPending=0;this.playToken=0;this.playPending=false;
+    this.clamping=false;
     this.play=()=>{
-      const s=this.state();
-      const allowed=s.canStart || (s.slowerRate>0 && this.video.playbackRate<=s.slowerRate);
-      if((this.failed || !allowed) && !this.started){
-        this.video.pause();this.publish();
-      } else {this.started=true;this.interrupted=false;this.publish();}
+      if(!this.active || video.paused)return;
+      this.wantsPlay=true;this.blocked=false;this.tick();
     };
-    this.tick=()=>{
-      if(this.started&&!this.completed&&!this.video.paused&&this.video.currentTime+0.06>=this.ready){
-        this.started=false;this.interrupted=true;this.video.pause();
+    this.pause=()=>{
+      // HTMLMediaElement dispatches pause asynchronously. An internal pause
+      // at the AI watermark must never be interpreted as a user pause.
+      if(this.holdPending>0){this.holdPending--;return;}
+      if(!video.paused)return; // an old event after playback resumed
+      this.wantsPlay=false;this.waiting=false;this.invalidatePlay();this.publish();
+    };
+    this.seek=()=>{if(!this.clamping)this.tick();};
+    this.ended=()=>{
+      this.wantsPlay=false;this.waiting=false;this.invalidatePlay();this.publish();
+    };
+    for(const [name,fn] of this.listeners())video.addEventListener(name,fn);
+  }
+  listeners(){return [['play',this.play],['pause',this.pause],['timeupdate',this.seek],['seeking',this.seek],
+    ['loadedmetadata',this.seek],['durationchange',this.seek],['ratechange',this.seek],['ended',this.ended]];}
+  state(){
+    const s=progressivePlaybackState({duration:this.video.duration,ready:this.ready,position:this.video.currentTime,
+      started:this.started,completed:this.completed,initialBuffer:this.initialBuffer,resumeBuffer:this.resumeBuffer});
+    return {...s,canStart:!this.failed && s.canStart,started:this.started,waiting:this.waiting,
+      wantsPlay:this.wantsPlay,blocked:this.blocked,failed:this.failed,completed:this.completed,rate:this.video.playbackRate || 1};
+  }
+  publish(){if(this.active)this.onState(this.state());}
+  invalidatePlay(){this.playToken++;this.playPending=false;}
+  hold(){
+    if(this.video.paused)return;
+    this.invalidatePlay();this.holdPending++;this.video.pause();
+  }
+  ensurePlaying(){
+    if(!this.video.paused || this.playPending)return;
+    const token=++this.playToken;this.playPending=true;
+    const rejected=error=>{
+      if(!this.active || token!==this.playToken)return;
+      this.playPending=false;
+      // A browser can block autoplay even for muted video. Offer a manual
+      // start rather than repeatedly sending rejected play() requests.
+      if(error?.name!=='AbortError'){
+        this.blocked=true;this.wantsPlay=false;this.waiting=false;
       }
       this.publish();
     };
-    this.seek=()=>{
-      if(!this.completed){this.started=false;this.video.pause();
-        if(this.video.currentTime>this.ready)this.video.currentTime=Math.max(0,this.ready-.06);}
-      this.publish();
-    };
-    video.addEventListener('play',this.play);video.addEventListener('timeupdate',this.tick);
-    video.addEventListener('seeking',this.seek);video.addEventListener('loadedmetadata',this.tick);
+    try{
+      const pending=this.video.play();
+      Promise.resolve(pending).then(()=>{
+        if(this.active && token===this.playToken){
+          this.playPending=false;this.publish();
+        }
+      },rejected);
+    }catch(error){rejected(error);}
   }
-  state(){
-    const s=preparedPlaybackState({duration:this.video.duration,ready:this.ready,position:this.video.currentTime,rate:this.rate,completed:this.completed});
-    return {...s,canStart:!this.failed&&s.canStart,slowerRate:this.failed?0:s.slowerRate,started:this.started,interrupted:this.interrupted};
+  requestPlay(){
+    if(this.failed)return;
+    if(this.completed && this.video.ended)this.video.currentTime=0;
+    this.blocked=false;this.wantsPlay=true;this.waiting=true;this.tick();
   }
-  publish(){if(this.active)this.onState(this.state());}
-  update(ready,rate,completed=false){this.ready=Math.max(0,Number.isFinite(ready)?ready:0);this.rate=rate;this.completed=completed;this.tick();}
-  start(rate=1){
+  requestPause(){
+    this.wantsPlay=false;this.waiting=false;this.invalidatePlay();this.hold();this.publish();
+  }
+  update(ready,completed=false){
+    this.ready=Math.max(0,Number.isFinite(ready)?ready:0);this.completed=completed;this.tick();
+  }
+  tick(){
+    if(!this.active)return;
+    const v=this.video;
+    if(this.failed){this.hold();this.publish();return;}
+    if(this.completed){
+      const resume=this.waiting || !this.started;
+      this.waiting=false;
+      if(this.wantsPlay && !v.ended && resume){this.ensurePlaying();if(!v.paused)this.started=true;}
+      this.publish();return;
+    }
+    // Do not seek beyond the settled prefix, even by using native controls.
+    // Normal playback stops a little *before* the watermark; only an actual
+    // overshoot (e.g. seek or throttled tab) requires correcting position.
+    const margin=Math.max(.08,.25*Math.max(.25,v.playbackRate || 1));
+    if(v.currentTime>this.ready+.001){
+      this.hold();this.clamping=true;
+      try{v.currentTime=Math.max(0,this.ready-.04);}finally{this.clamping=false;}
+      if(this.wantsPlay)this.waiting=true;
+    }
+    if(!this.wantsPlay){this.waiting=false;this.publish();return;}
     const s=this.state();
-    if(this.started || this.failed || !(rate===1?s.canStart:s.slowerRate>=rate&&[.25,.5,.75].includes(rate)))return false;
-    this.video.playbackRate=rate;
-    this.video.play()?.catch(()=>{this.started=false;this.publish();});return true;
+    // Hysteresis: after underflow, wait for a fresh chunk instead of
+    // playing a fraction of a second on every polling response.
+    if(((!this.started || this.waiting) && !s.canStart) || s.ahead<=margin){
+      this.waiting=true;this.hold();this.publish();return;
+    }
+    const resume=this.waiting || !this.started;
+    this.waiting=false;
+    if(resume)this.ensurePlaying();
+    if(!v.paused)this.started=true;
+    this.publish();
   }
-  fail(){this.failed=true;this.started=false;this.video.pause();this.publish();}
-  destroy(){this.active=false;for(const [name,fn] of [['play',this.play],['timeupdate',this.tick],['seeking',this.seek],['loadedmetadata',this.tick]])this.video.removeEventListener(name,fn);}
+  fail(){this.failed=true;this.wantsPlay=false;this.waiting=false;this.invalidatePlay();this.hold();this.publish();}
+  destroy(){this.active=false;this.invalidatePlay();for(const [name,fn] of this.listeners())this.video.removeEventListener(name,fn);}
 }
 
 // Bound startup latency; throughput is diagnostic, never a playback gate.

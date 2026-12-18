@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {LivePlayback,visibleEvent,continuousStartLead,PreparedPlayback,preparedPlaybackState} from './livePlayback.mjs';
+import {LivePlayback,visibleEvent,continuousStartLead,ProgressivePlayback,progressivePlaybackState} from './livePlayback.mjs';
 class Video {
  constructor(){this.paused=true;this.currentTime=0;this.listeners=new Map();}
  addEventListener(n,f){this.listeners.set(n,f);} removeEventListener(n){this.listeners.delete(n);}
@@ -105,32 +105,89 @@ test('seeking during a continuous startup buffer never rewinds the video',()=>{
  c.playNow();assert.equal(v.paused,false);assert.equal(v.currentTime,25);c.destroy();
 });
 
-test('prepared playback is user controlled, gated by measured throughput, and never plays raw video',()=>{
- const v=new Video();v.duration=180;
- const c=new PreparedPlayback(v);
- c.update(10,5/29.6);
- assert.equal(c.state().canStart,false);assert.equal(c.start(),false);assert.equal(v.paused,true);
- v.play();assert.equal(v.paused,true);
- c.update(170,5/29.6);assert.equal(c.state().canStart,true);assert.equal(v.paused,true);
- c.start();assert.equal(v.paused,false);
- v.currentTime=170;c.tick();assert.equal(v.paused,true);assert.equal(c.state().interrupted,true);
- c.update(180,5/29.6,true);assert.equal(v.paused,true);c.start();assert.equal(v.paused,false);c.destroy();
-});
-test('fast and short sources become ready without automatic play',()=>{
- assert.equal(preparedPlaybackState({duration:180,ready:10,rate:1.2}).canStart,true);
- assert.equal(preparedPlaybackState({duration:4,ready:4,rate:.2,completed:true}).canStart,true);
- const v=new Video();v.duration=180;const c=new PreparedPlayback(v);
- c.update(10,1.2);assert.equal(c.state().canStart,true);assert.equal(v.paused,true);c.destroy();
-});
 
-test('slow preparation offers a sustainable explicitly chosen speed without raw playback',()=>{
- const v=new Video();v.duration=180;v.playbackRate=1;
- const c=new PreparedPlayback(v);
- c.update(58.8,7.1/29.6);
- assert.equal(c.state().canStart,false);
- assert.ok(c.state().slowerRate>0 && c.state().slowerRate<1);
- assert.equal(c.start(1),false);
- assert.equal(c.start(c.state().slowerRate),true);
- assert.equal(v.paused,false);assert.ok(v.playbackRate<1);
+test('progressive playback starts automatically after ten received seconds, even on a long video',()=>{
+ const v=new Video();v.duration=623;
+ const c=new ProgressivePlayback(v);
+ c.update(9.9);assert.equal(v.paused,true);assert.equal(c.state().required,10);
+ // No dependence on duration or AI speed. Processing remains incomplete.
+ c.update(10);assert.equal(v.paused,false);assert.equal(c.state().started,true);
+ v.currentTime=3;c.update(11);assert.equal(v.currentTime,3);assert.equal(v.paused,false);
+ c.destroy();assert.equal(v.listeners.size,0);
+});
+test('watermark underflow pauses before unprocessed video and auto-resumes after a five-second refill',()=>{
+ const v=new Video();v.duration=623;const c=new ProgressivePlayback(v);
+ c.update(10);v.currentTime=9.8;c.tick();
+ assert.equal(v.paused,true);assert.equal(c.state().waiting,true);assert.equal(v.currentTime,9.8);
+ c.update(12);assert.equal(v.paused,true);
+ c.update(14.8);assert.equal(v.paused,false);assert.equal(v.currentTime,9.8);
+ v.currentTime=14.65;c.tick();assert.equal(v.paused,true);
+ c.update(19.65);assert.equal(v.paused,false);
+ c.destroy();
+});
+test('seeks cannot bypass annotations; a backward seek into an available chunk can resume',()=>{
+ const v=new Video();v.duration=623;const c=new ProgressivePlayback(v);
+ c.update(20);v.currentTime=100;c.tick();
+ assert.ok(v.currentTime<=20);assert.equal(v.paused,true);
+ v.currentTime=5;c.tick();assert.equal(v.paused,false);
+ v.pause();v.currentTime=100;c.tick();assert.ok(v.currentTime<=20);
+ c.update(40);assert.equal(v.paused,true);assert.equal(c.state().wantsPlay,false);
+ c.destroy();
+});
+test('manual pause is preserved both during playback and while AI refills',()=>{
+ const v=new Video(),c=new ProgressivePlayback(v);c.update(10);v.pause();
+ c.update(20);assert.equal(v.paused,true);assert.equal(c.state().wantsPlay,false);
+ c.requestPlay();assert.equal(v.paused,false);
+ v.currentTime=19.8;c.tick();assert.equal(c.state().waiting,true);
+ c.requestPause();c.update(30);assert.equal(v.paused,true);
+ c.update(60,true);assert.equal(v.paused,true);
+ c.requestPlay();assert.equal(v.paused,false);c.destroy();
+});
+test('short clips and the last partial chunk play on completion without another full buffer',()=>{
+ assert.equal(progressivePlaybackState({duration:4,ready:0}).required,4);
+ assert.equal(progressivePlaybackState({duration:NaN,ready:10}).canStart,true);
+ const v=new Video();v.duration=4;const c=new ProgressivePlayback(v);
+ c.update(3);assert.equal(v.paused,true);c.update(4,true);assert.equal(v.paused,false);c.destroy();
+ const w=new Video();w.duration=12;const d=new ProgressivePlayback(w);
+ d.update(10);w.currentTime=9.8;d.tick();assert.equal(w.paused,true);
+ d.update(12,true);assert.equal(w.paused,false);
+ w.currentTime=11;d.tick();assert.equal(w.currentTime,11);
+ w.ended=true;w.paused=true;w.listeners.get('ended')?.();
+ d.update(12,true);assert.equal(w.paused,true);
+ // In a real media element seeking to zero clears ended.
+ Object.defineProperty(w,'ended',{get:()=>w.currentTime>=w.duration});w.currentTime=12;
+ d.requestPlay();assert.equal(w.currentTime,0);assert.equal(w.paused,false);d.destroy();
+});
+test('autoplay refusal exposes manual start and does not repeatedly retry',async()=>{
+ const v=new Video();v.duration=623;const original=v.play.bind(v);let calls=0;
+ v.play=()=>{calls++;return Promise.reject(Object.assign(new Error('blocked'),{name:'NotAllowedError'}));};
+ const c=new ProgressivePlayback(v);c.update(10);
+ await Promise.resolve();await Promise.resolve();
+ assert.equal(c.state().blocked,true);assert.equal(c.state().wantsPlay,false);
+ c.update(20);assert.equal(calls,1);
+ v.play=original;c.requestPlay();assert.equal(v.paused,false);assert.equal(c.state().blocked,false);
+ c.destroy();
+});
+test('asynchronous internal pause does not cancel automatic refill and manual pause before polling wins',async()=>{
+ class AsyncVideo extends Video{
+   constructor(){super();this.queue=[];}
+   play(){this.paused=false;this.queue.push('play');return Promise.resolve();}
+   pause(){if(!this.paused){this.paused=true;this.queue.push('pause');}}
+   flush(){while(this.queue.length)this.listeners.get(this.queue.shift())?.();}
+ }
+ const v=new AsyncVideo(),c=new ProgressivePlayback(v);
+ c.update(10);v.flush();await Promise.resolve();
+ v.currentTime=9.8;c.tick();c.update(15);v.flush();
+ assert.equal(v.paused,false);assert.equal(c.state().wantsPlay,true);
+ await Promise.resolve();v.pause();
+ c.update(20);assert.equal(v.paused,true);v.flush();assert.equal(c.state().wantsPlay,false);
+ c.destroy();
+});
+test('native play cannot bypass the startup buffer or failure',()=>{
+ const v=new Video(),c=new ProgressivePlayback(v);
+ c.update(2);v.play();assert.equal(v.paused,true);assert.equal(c.state().waiting,true);
+ c.update(10);assert.equal(v.paused,false);
+ c.fail();assert.equal(v.paused,true);c.update(100,true);c.requestPlay();
+ assert.equal(v.paused,true);v.play();assert.equal(v.paused,true);
  c.destroy();
 });
