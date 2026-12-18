@@ -9,7 +9,7 @@ export function progressivePlaybackState({duration,ready,position=0,started=fals
 }
 
 export class ProgressivePlayback {
-  constructor(video,onState=()=>{},{initialBuffer=10,resumeBuffer=5,autoPlay=true}={}){
+  constructor(video,onState=()=>{},{initialBuffer=10,resumeBuffer=5,autoPlay=true,continuous=false}={}){
     this.video=video;this.onState=onState;
     this.initialBuffer=initialBuffer;this.resumeBuffer=resumeBuffer;this.continuous=continuous;
     this.ready=0;this.completed=false;this.wantsPlay=autoPlay;this.started=false;
