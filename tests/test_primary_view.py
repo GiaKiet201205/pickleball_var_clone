@@ -25,6 +25,34 @@ class PrimaryViewTests(unittest.TestCase):
         self.assertNotEqual(gate.scene_id,before)
         self.assertTrue(gate.update(4200,main))
 
+
+    def test_new_stable_baseline_geometry_is_reacquired(self):
+        frame=np.full((240,320,3),80,np.uint8)
+        first=np.array([[.1,.2],[.9,.2],[.1,.9],[.9,.9]])*np.array([320,240])
+        second=np.array([[.2,.12],[.8,.12],[.2,.82],[.8,.82]])*np.array([320,240])
+        gate=PrimaryViewGate(30);gate.interval=1
+        def detected(corners):
+            return SimpleNamespace(corners=corners,supports={})
+        self.assertTrue(gate.update(0,frame,detected(first)))
+        self.assertTrue(gate.update(1,frame,detected(second)))
+        self.assertTrue(gate.update(2,frame,detected(second)))
+        self.assertTrue(gate.update(3,frame,detected(second)))
+        np.testing.assert_allclose(gate.reference,second/np.array([320,240]))
+        self.assertEqual(gate.reacquire_hits,0)
+
+    def test_single_inconsistent_court_detection_does_not_reanchor(self):
+        frame=np.full((240,320,3),80,np.uint8)
+        first=np.array([[.1,.2],[.9,.2],[.1,.9],[.9,.9]])*np.array([320,240])
+        second=np.array([[.2,.12],[.8,.12],[.2,.82],[.8,.82]])*np.array([320,240])
+        gate=PrimaryViewGate(30);gate.interval=1
+        def detected(corners):
+            return SimpleNamespace(corners=corners,supports={})
+        gate.update(0,frame,detected(first))
+        gate.update(1,frame,detected(second))
+        gate.update(2,frame,detected(first))
+        np.testing.assert_allclose(gate.reference,first/np.array([320,240]))
+        self.assertEqual(gate.reacquire_hits,0)
+
     def test_top_always_keeps_full_court_instead_of_baseline_gate(self):
         gate=PrimaryViewGate(30,'topdown')
         self.assertTrue(gate.update(0,np.zeros((320,180,3),np.uint8)))
