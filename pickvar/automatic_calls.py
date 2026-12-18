@@ -47,7 +47,8 @@ def curved_side_landings(ball,events,players,fps,motion_samples=None,perspective
                 # A forward bounce changes the streak direction. Two clear,
                 # unchanged streaks mean the outgoing leg has not begun yet.
                 if left and right and abs(float(np.dot(left['axis'],right['axis'])))>.94:continue
-        if any(abs(e['t']-t)<.12 and np.linalg.norm(point-np.asarray(e.get('image_xy',point)))<max(20,speed*.5) for e in hits):continue
+        hit_window=max(1,round(fps*.033))/fps if perspective_recovery else .12
+        if any(abs(e['t']-t)<=hit_window and np.linalg.norm(point-np.asarray(e.get('image_xy',point)))<max(20,speed*.5) for e in hits):continue
         nearby=keys[max(0,bisect.bisect_left(keys,frame)-1):bisect.bisect_right(keys,frame+1)]
         if any(ball_hidden_by_person(point,p['bbox'],p.get('kpts'))
                for key in nearby if abs(key-frame)<=2 for p in players[key]):continue
@@ -61,7 +62,7 @@ def curved_side_landings(ball,events,players,fps,motion_samples=None,perspective
     return result
 
 
-def fitted_side_landings(ball,events,players,fps,motion_samples=None,small_ball_recovery=False,perspective_recovery=False):
+def fitted_side_landings(ball,events,players,fps,motion_samples=None,small_ball_recovery=False,perspective_recovery=False,image_scale=1.):
     """Fit a floor impulse between received frames, including forward bounces.
 
     The contact need not coincide with a sampled image-y maximum. Both legs
@@ -107,7 +108,8 @@ def fitted_side_landings(ball,events,players,fps,motion_samples=None,small_ball_
             if smooth_error<split_error*1.15+(.06 if small else .2):continue
             point=(pin+pout)/2
             frame=float(np.interp(dt,ts,[p['f'] for p in samples]));time=samples[count-1].get('t',samples[count-1]['f']/fps)+dt/fps
-            if any(abs(e['t']-time)<.12 and np.linalg.norm(point-np.asarray(e.get('image_xy',point)))<max(20,speed*.5) for e in hits):continue
+            hit_window=max(1,round(fps*.033))/fps if perspective_recovery else .12
+            if any(abs(e['t']-time)<=hit_window and np.linalg.norm(point-np.asarray(e.get('image_xy',point)))<max(20,speed*.5) for e in hits):continue
             nearby=keys[max(0,bisect.bisect_left(keys,frame)-1):bisect.bisect_right(keys,frame+1)]
             if any(ball_hidden_by_person(point,p['bbox'],p.get('kpts'))
                    for key in nearby if abs(key-frame)<=2 for p in players[key]):continue
@@ -120,6 +122,9 @@ def fitted_side_landings(ball,events,players,fps,motion_samples=None,small_ball_
                                    bracket_frames=[int(samples[count-1]['f']),int(samples[count]['f'])],
                                    fit_residual_px=float(np.sqrt(np.mean(np.sum((xy-split)**2,axis=1)))),
                                    leg_mismatch_px=float(np.linalg.norm(pin-pout)))))
+    if perspective_recovery:
+        from .short_gap_contact import short_gap_landings
+        result+=short_gap_landings(ball,fps,image_scale)
     return consolidate_floor_contacts(result+curved_side_landings(ball,events,players,fps,motion_samples,perspective_recovery),ball,fps)
 
 

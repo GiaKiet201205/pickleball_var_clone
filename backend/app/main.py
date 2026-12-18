@@ -353,12 +353,14 @@ class LiveEventSummary:
         if view=="side":
             events+=restrict_events_to_scenes(fitted_side_landings(ball,events,players,fps,motion_samples,
                 small_ball_recovery=cfg['analyze'].get('buffered_strict_floor',False),
-                perspective_recovery=cfg['analyze'].get('buffered_strict_floor',False)),analysis_spans)
+                perspective_recovery=cfg['analyze'].get('buffered_strict_floor',False),
+                image_scale=getattr(contact_guard,'scale',1.)),analysis_spans)
         events=consolidate_floor_contacts(estimate_floor_contacts(events,ball,fps,view,players),ball,fps)
         from pickvar.contact_localization import refine_bounce_locations
         events=refine_bounce_locations(events,ball,fps,view)
         if near_projections:
-            events=apply_near_half_calls(events,players,near_projections,fps,cfg,automatic=True)
+            events=apply_near_half_calls(events,players,near_projections,fps,cfg,automatic=True,
+                image_scale=getattr(contact_guard,'scale',1.))
             if cfg['analyze'].get('contact_bounds_policy',True):
                 from pickvar.paint_geometry import apply_court_bounds
                 localized=[e for e in events if e['type']=='bounce' and e.get('ground_contact') in ('confirmed','estimated')]
@@ -399,7 +401,10 @@ class LiveEventSummary:
                         from pickvar.buffered_floor_evidence import check_buffered_call
                         evidence,reason=check_buffered_call(event,ball,players,fps,
                             getattr(contact_guard,'scale',1.),visual_samples,contact_guard,contact_context_events,analysis_spans)
-                        if evidence:public['ground_publication_evidence']=event['ground_publication_evidence']=evidence
+                        if evidence:
+                            public['ground_publication_evidence']=event['ground_publication_evidence']=evidence
+                            if evidence=='bounded_gap_rebound':
+                                public['unmeasured_contact']=event['unmeasured_contact']=True
                     else:
                         reason=contact_guard(event,players,ball,contact_context_events,analysis_spans) if contact_guard else None
                     if reason:

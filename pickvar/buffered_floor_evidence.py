@@ -1,10 +1,13 @@
 """Publication gate for single-camera sequential VAR, separate from ball tracking.
 
 A projected court coordinate or a kink alone is not evidence of floor contact.
-Only short, continuous measured motion (never interpolation) and independent
-shadow/pose/context checks can authorize a coloured line marker.
+Continuous measured motion, or an explicitly tagged short-gap estimate from
+two measured legs, must pass independent pose/context checks before display.
 """
 import numpy as np
+
+GROUND_PUBLICATION_EVIDENCE=frozenset(('measured_shadow_contact','continuous_measured_rebound',
+                                      'bounded_gap_rebound'))
 
 
 def ground_publication_evidence(event, ball, players, fps, scale=1., visual_samples=None):
@@ -19,6 +22,23 @@ def ground_publication_evidence(event, ball, players, fps, scale=1., visual_samp
     xy = np.asarray(event['image_xy'], float)
     if not np.isfinite(f) or xy.shape != (2,) or not np.isfinite(xy).all():
         return None, 'invalid_contact'
+    if event.get('source') in ('bracketed_side_floor','fitted_side_floor','curved_side_floor'):
+        from .short_gap_contact import fit_short_gap
+        fit=fit_short_gap(ball,f,fps,scale)
+        if fit is not None:
+            if np.linalg.norm(xy-np.asarray(fit['center_image_xy']))>3*scale:
+                return None,'inconsistent_rebound_location'
+            court_xy=event.get('court_xy')
+            from .court import COURT_W,COURT_L
+            if (court_xy is None or len(court_xy)!=2 or not np.isfinite(court_xy).all()
+                    or not (-2<=court_xy[0]<=COURT_W+2 and -2<=court_xy[1]<=COURT_L+2)):
+                return None,'gap_floor_context_unknown'
+            if court_xy[1]>COURT_L:
+                return None,'far_out_requires_shadow'
+            # This is an estimated intersection inside an observed hole,
+            # not a detector measurement at the contact frame. The caller
+            # must still run exact-frame pose/racket validation.
+            return 'bounded_gap_rebound',None
     window = max(3, round(fps*.10))
     points = sorted((p for p in ball if p.get('state') == 'det'
                      and abs(p['f']-f) <= window

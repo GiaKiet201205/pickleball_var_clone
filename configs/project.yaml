@@ -90,6 +90,10 @@ analyze:
   buffered_motion_filter: true # reject unchanged source pixels, including crop-only poster detections
   buffered_contact_pose: true # inspect actual frame of a settled candidate near a player
   buffered_contact_pose_imgsz: 960
+  buffered_gap_budget_s: 8 # Giới hạn lượt kiểm tra crop bổ sung mỗi giây nguồn
+  buffered_gap_imgsz: 640
+  buffered_gap_context_px: 512 # Giữ ngữ cảnh, tránh phóng bóng nhỏ quá lớn so với dữ liệu train
+  buffered_gap_conf: 0.025 # Chỉ nhận điểm yếu khi có neo model, chuyển động và blob ảnh xác minh
   ball_local_recovery: false # bật riêng để so sánh; tránh chồng nhiều bộ lọc khi debug
   ball_model_roi_recovery: true # Quét YOLO cận vùng bóng khi detection gần dự đoán còn yếu; không fallback màu
   ball_conf: 0.05

@@ -232,6 +232,7 @@ class NearCourtTracker:
                               'corner_scope':'full',
                               'quality':detected.quality,'scope':self.scope,'view':self.view,'orientation':'side_on' if detected.supports.get('side_on') else 'baseline',
                               'source':'automatic_white_lines' if automatic else 'confirmed_calibration',
+                              'pixel_uncertainty_px':float(detected.pixel_uncertainty),
                               'uncertainty_m':max(projection.meta.get('uncertainty_m',.02),detected.projection().meta['uncertainty_m']),
                               'fit_rms_cm':projection.meta.get('rms_cm')}
                 if self.stabilize:
@@ -241,6 +242,7 @@ class NearCourtTracker:
             if cut:
                 self.manual=None
                 if self.current is None:self.last_good=None
+            if self.current is not None:self.current['image_scale']=max(frame.shape[:2])/1280.
             self.history[f]=self.current
             self.last_refresh=f
             changed=True
@@ -337,7 +339,7 @@ def verified_buffered_boundary(item,reason,uncertainty,radius,close_band,point_p
     return None,'close_to_boundary'
 
 
-def apply_near_half_calls(events,players,projections,fps,cfg,automatic=False):
+def apply_near_half_calls(events,players,projections,fps,cfg,automatic=False,image_scale=1.):
     if not projections:return events
     snapshots={int(k):v for k,v in projections.items()}
     keys=sorted(snapshots)
@@ -383,12 +385,13 @@ def apply_near_half_calls(events,players,projections,fps,cfg,automatic=False):
                 if not both_manual:
                     snapshot=dict(snapshot,H=cv2.getPerspectiveTransform(corners,target).tolist(),
                                   source='automatic_white_lines',fit_rms_cm=None,
+                                  pixel_uncertainty_px=max(snapshot.get('pixel_uncertainty_px',0.),following.get('pixel_uncertainty_px',0.)),
                                   uncertainty_m=max(snapshot.get('uncertainty_m',.06),following.get('uncertainty_m',.06)))
         # A homography can map the wall/poster to an apparent far OUT.
         # Reject the impossible floor location *before* line classification.
         if snapshot.get('view')=='side' and automatic:
             from .bounce_v81 import above_visible_floor
-            if above_visible_floor(snapshot,item['image_xy']):
+            if above_visible_floor(snapshot,item['image_xy'],image_scale):
                 item.update(ground_contact='rejected',ground_evidence='above_floor_limit',
                             line_call_status='withheld',line_call_reason='above_floor_limit',
                             proposal_status='deferred',review_reason='above_floor_limit',needs_review=True)

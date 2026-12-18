@@ -243,7 +243,10 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
     gap_recovery=None
     if fast_buffer and view=='side' and acfg.get('buffered_bounce_recovery',True):
         from .bounce_gap_recovery import BounceGapRecovery
-        gap_recovery=BounceGapRecovery(fps,max_gap=5,extra_per_second=8)
+        gap_recovery=BounceGapRecovery(fps,max_gap=5,
+            extra_per_second=acfg.get('buffered_gap_budget_s',8),
+            imgsz=acfg.get('buffered_gap_imgsz',640),min_conf=acfg.get('buffered_gap_conf',.025),
+            context_px=acfg.get('buffered_gap_context_px',512))
     # Only a handful of recently predicted observations can be replaced.
     recent_raw_indices={}
     contact_guard=None
@@ -588,12 +591,14 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
         events+=restrict_events_to_scenes(shadow_landings(ball,ground_observations,fps),analysis_spans)
     if view=="side":events+=restrict_events_to_scenes(fitted_side_landings(ball,events,players,fps,motion_observations,
         small_ball_recovery=fast_buffer and acfg.get('buffered_strict_floor',False),
-        perspective_recovery=fast_buffer and acfg.get('buffered_strict_floor',False)),analysis_spans)
+        perspective_recovery=fast_buffer and acfg.get('buffered_strict_floor',False),
+        image_scale=max(info['width'],info['height'])/1280.),analysis_spans)
     events=consolidate_floor_contacts(estimate_floor_contacts(events,ball,fps,view,players),ball,fps)
     from .contact_localization import refine_bounce_locations
     events=refine_bounce_locations(events,ball,fps,view)
     if near is not None:
-        events=apply_near_half_calls(events,players,near.history,fps,cfg,automatic=True)
+        events=apply_near_half_calls(events,players,near.history,fps,cfg,automatic=True,
+            image_scale=max(info['width'],info['height'])/1280.)
     if acfg['court'].get('strict_var', False):
         from .adjudication import strict_candidate
         events = [strict_candidate(e) if e['type'] == 'bounce' else e for e in events]
@@ -609,7 +614,8 @@ def analyze_camera(video, cam, cfg, calib_path=None, ball_model=None, use_pose=T
                 evidence,reason=check_buffered_call(e,ball,players,fps,max(info['width'],info['height'])/1280.,
                     ground_observations,contact_guard,events,analysis_spans)
                 if evidence:
-                    verified_buffered_landings.append(dict(e,ground_publication_evidence=evidence))
+                    verified_buffered_landings.append(dict(e,ground_publication_evidence=evidence,
+                        unmeasured_contact=bool(e.get('unmeasured_contact') or evidence=='bounded_gap_rebound')))
                 else:
                     observations['strict_floor_'+reason]+=1
                     strict_floor_rejected.append(dict(e,proposal_status='deferred',review_reason=reason))

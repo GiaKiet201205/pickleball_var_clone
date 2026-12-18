@@ -9,10 +9,12 @@ import numpy as np
 
 
 class BounceGapRecovery:
-    def __init__(self, fps, max_gap=4, extra_per_second=6):
+    def __init__(self, fps, max_gap=4, extra_per_second=6, imgsz=640, min_conf=.025, context_px=512):
         self.fps=max(1.,float(fps))
         self.max_gap=max(1,int(max_gap))
         self.extra_per_second=max(1,int(extra_per_second))
+        self.imgsz=max(640,int(imgsz));self.min_conf=max(.01,min(.06,float(min_conf)))
+        self.context_px=max(128,min(640,int(context_px)))
         self.calls=deque()
         self.stats=Counter()
         self.reset()
@@ -69,11 +71,14 @@ class BounceGapRecovery:
         if speed<.7:return []
         # Enclose both the incoming extrapolation and the last observed ball;
         # after a bounce, the real point may be behind the prediction.
-        radius=min(150.,max(58.,36.+speed*gap*.8))
         h,w=frame.shape[:2]
-        lo=np.maximum(0,np.floor(np.minimum(a,p)-radius).astype(int))
-        hi=np.minimum([w,h],np.ceil(np.maximum(a,p)+radius).astype(int))
-        if np.any(hi-lo<24) or np.any(hi-lo>480):return []
+        extent=float(np.max(np.abs(a-p)))+96.
+        if extent>640:return []
+        side=max(self.context_px,int(np.ceil(extent)))
+        center=(a+p)/2
+        lo=np.maximum(0,np.floor(center-side/2).astype(int))
+        hi=np.minimum([w,h],lo+side)
+        if np.any(hi-lo<24) or np.any(hi-lo>640):return []
         self.pending.append((f,time,lo,frame[lo[1]:hi[1],lo[0]:hi[0]].copy()))
         self.stats['cached_frames']+=1
         return []
@@ -87,6 +92,10 @@ class BounceGapRecovery:
         b=np.array([end['x'],end['y']],float)
         speed=float(np.linalg.norm(b-a))/span
         if not np.isfinite(speed) or speed>100.:return []
+        incoming_speed=speed
+        if self.previous is not None and self.previous.get('seg')==start.get('seg'):
+            prev=np.asarray([self.previous['x'],self.previous['y']],float)
+            incoming_speed=max(speed,float(np.linalg.norm(a-prev))/max(1.,start['f']-self.previous['f']))
         while self.calls and end['f']-self.calls[0]>=self.fps:
             self.calls.popleft()
         available=self.extra_per_second-len(self.calls)
@@ -117,10 +126,12 @@ class BounceGapRecovery:
             self.calls.append(end['f']);available-=1
             self.stats['inference_frames']+=1
             expected=a+(b-a)*((f-start['f'])/span)
-            gate=min(40.,max(8.,6.+speed*span*.42))
+            # Endpoints can nearly coincide around a bounce. The incoming
+            # motion must still allow the tip of the V away from their chord.
+            gate=min(40.,max(8.,6.+incoming_speed*span*.42))
             local_expected=expected-lo
             # Original pixels, with a larger inference size for small/blurry balls.
-            candidates=detector._predict(crop,1024,conf=.035)
+            candidates=detector._predict(crop,self.imgsz,conf=self.min_conf)
             sizes=list(getattr(detector,'_last_sizes',[]))
             ranked=[]
             motion_history=BufferedMotionHistory()
@@ -131,13 +142,22 @@ class BounceGapRecovery:
             for x,y,conf in candidates:
                 point=np.array([x,y],float)+lo
                 dist=float(np.linalg.norm(point-expected))
-                if conf<max(.06,float(detector.conf)) or dist>gate:continue
-                if motion_history.changed(crop,(x,y)) is False:continue
+                if conf<self.min_conf or dist>gate:continue
+                changed=motion_history.changed(crop,(x,y))
+                if changed is False:continue
                 radius=next((r for sx,sy,r in sizes if abs(sx-x)<.01 and abs(sy-y)<.01),None)
                 anchors=[p.get('radius_px') for p in (start,end) if p.get('radius_px') is not None]
                 if radius is not None and anchors:
                     typical=float(np.median(anchors))
                     if not max(.8,typical*.35)<=radius<=max(3.,typical*2.8):continue
+                if conf<max(.06,float(detector.conf)):
+                    # Weak detections need two reliable model anchors plus
+                    # changing source pixels and an independent compact blob.
+                    if (span>4 or min(start.get('conf',0),end.get('conf',0))<.1
+                            or changed is not True or radius is None or not anchors):continue
+                    pixels=ball_pixel_measurement(crop,(x,y),radius,search=max(3.,2*radius))
+                    if pixels is None or np.hypot(pixels[0]-x,pixels[1]-y)>max(2.,radius):continue
+                    self.stats['weak_roi_eligible']+=1
                 ranked.append((dist/gate-.65*conf,point,float(conf),radius))
             ranked.sort(key=lambda p:p[0])
             if not ranked:continue

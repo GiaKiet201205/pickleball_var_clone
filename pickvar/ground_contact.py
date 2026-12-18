@@ -16,6 +16,22 @@ def ball_hidden_by_person(point,bbox,kpts=None):
     """
     x,y=float(point[0]),float(point[1]);a,b,c,d=map(float,bbox)
     w,h=max(c-a,1.),max(d-b,1.)
+    k=np.asarray(kpts,float) if kpts is not None else np.empty((0,3))
+    if k.shape==(17,3):
+        valid=lambda i: k[i,2]>=.5 and np.isfinite(k[i]).all() and np.any(k[i,:2])
+        wrists=[np.hypot(x-k[i,0],y-k[i,1]) for i in (9,10) if valid(i)]
+        ankles=[(np.hypot(x-k[i,0],y-k[i,1]),k[i,1]) for i in (15,16) if valid(i)]
+        # An observed hand at the ball still wins over an ankle exemption.
+        # A loose body box alone must not veto floor beside an observed foot.
+        strong_hand=bool(wrists and min(wrists)<=max(4.,.045*h))
+        if any(dist<=max(6.,.18*h) and y>=ay-.12*h for dist,ay in ankles) and not strong_hand:
+            return False
+        torso=np.float32([k[i,:2] for i in (5,6,12,11)])
+        if all(valid(i) for i in (5,6,11,12)) and abs(cv2.contourArea(torso))>max(4.,.005*w*h):
+            from .contact_context import upper_body_overlap
+            if wrists and min(wrists)<=max(8.,.10*max(w,h)):
+                return True
+            return upper_body_overlap((x,y),[dict(bbox=bbox,kpts=k)],ball_radius=2.)
     if a-.05*w<=x<=c+.05*w and b-.10*h<=y<d-.30*h:return True
     size=max(w,h)
     for index in (9,10):

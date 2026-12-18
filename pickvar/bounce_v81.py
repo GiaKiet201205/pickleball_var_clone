@@ -183,6 +183,18 @@ def floor_limit(snapshot,xy,runoff,scale):
     return float(y-edge_y)
 
 
+def floor_veto_margin(snapshot,scale=1.):
+    """Use measured court-fit uncertainty, capped to avoid admitting posters."""
+    snapshot=snapshot or {}
+    native=snapshot.get('image_scale',scale)
+    if isinstance(native,(int,float)) and np.isfinite(native):scale=max(scale,float(native))
+    base=max(3.,4.*scale)
+    uncertainty=snapshot.get('pixel_uncertainty_px')
+    if not isinstance(uncertainty,(int,float)) or not np.isfinite(uncertainty) or uncertainty<=0:
+        return base
+    return max(base,min(12.*scale,2.*float(uncertainty)+2.*scale))
+
+
 def above_visible_floor(snapshot, xy, scale=1., runoff=3.):
     """Conservative rear-floor envelope for baseline views.
 
@@ -192,8 +204,10 @@ def above_visible_floor(snapshot, xy, scale=1., runoff=3.):
     """
     if xy is None or np.shape(xy)!=(2,) or not np.isfinite(xy).all():
         return False
+    if snapshot and snapshot.get('image_scale') is not None:
+        scale=max(scale,float(snapshot['image_scale']))
     distance=floor_limit(snapshot,xy,runoff,scale)
-    return distance is not None and distance < -max(3.,4.*scale)
+    return distance is not None and distance < -floor_veto_margin(snapshot,scale)
 
 
 def duplicate_sparse(e,base,raw,scale):

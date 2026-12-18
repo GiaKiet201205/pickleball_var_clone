@@ -5,6 +5,7 @@ Omission is not a contradictory observation. Preserve the settled call,
 merge matching final evidence, and record explicit corrections or racket vetoes.
 """
 import math
+from .buffered_floor_evidence import GROUND_PUBLICATION_EVIDENCE
 
 
 def _number(value):
@@ -116,7 +117,7 @@ def final_verified_candidates(verified, paint, fps, image_scale=1.):
     """
     result=[];rejected=[]
     for e in verified:
-        if e.get('ground_publication_evidence') not in ('measured_shadow_contact','continuous_measured_rebound'):
+        if e.get('ground_publication_evidence') not in GROUND_PUBLICATION_EVIDENCE:
             continue
         if _point(e) is None or _impact_frame(e) is None:continue
         peers=[p for p in paint if p.get('verdict') in ('IN','OUT') and p.get('scene_id')==e.get('scene_id')
@@ -141,8 +142,7 @@ def reconcile_buffered_landings(settled, final, fps, frame_times=None, *,
     fps=max(1.,float(fps))
     frame_times=frame_times or {}
     def proved(e):
-        return not require_ground_proof or e.get('ground_publication_evidence') in (
-            'measured_shadow_contact','continuous_measured_rebound')
+        return not require_ground_proof or e.get('ground_publication_evidence') in GROUND_PUBLICATION_EVIDENCE
     published=[_normalize(e,fps,frame_times,'settled_buffer') for e in settled if _eligible(e,True) and proved(e)]
     reviewed=[]
     blocked_final=[]
