@@ -518,7 +518,7 @@ function App() {
       previous.blocked===next.blocked && previous.failed===next.failed &&
       previous.completed===next.completed && previous.rate===next.rate &&
       Math.abs(previous.ahead-next.ahead)<.2 && previous.required===next.required ? previous : next
-    )),{initialBuffer:10,resumeBuffer:5,autoPlay:true,continuous:true});
+    )),{initialBuffer:6,resumeBuffer:2,autoPlay:true,adaptive:true,minRate:.25,maxRate:1});
     playbackController.current=control;
     return ()=>{control.destroy();if(playbackController.current===control)playbackController.current=null;video.pause();};
   },[useBuffered,previewUrl,sessionVersion,mode]);
